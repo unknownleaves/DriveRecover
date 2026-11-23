@@ -1,0 +1,481 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DriveRecover</title>
+<link rel="icon" href="/icon.svg">
+<style>
+:root{
+  --bg:#0E1116;--panel:#161B22;--raised:#1C232D;--line:#262D36;--line2:#3A4452;
+  --text:#E6EDF3;--muted:#9AA4B2;--soft:#B6C2CF;
+  --teal:#2DD4BF;--teal-hi:#5EEAD4;--teal-ink:#04201C;--teal-bg:#0F2A27;--teal-line:#1F5F57;
+  --violet:#8B5CF6;--violet-hi:#C4B5FD;--amber:#FCD34D;--amber-bg:#221B0C;--amber-line:#6B5418;--amber-text:#E8D9AE;
+  --red:#EF4444;--red-hi:#FCA5A5;--red-bg:#1A1214;--red-line:#5B2328;--red-tab:#2A1617;
+  --sans:"Segoe UI Variable Text","Segoe UI",Inter,system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif;
+  --mono:"Cascadia Mono",Consolas,"JetBrains Mono","SF Mono",Menlo,ui-monospace,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:14px/1.45 var(--sans)}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+button:disabled{cursor:not-allowed}
+:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
+.mono{font-family:var(--mono)}
+.muted{color:var(--muted)}
+.app{display:flex;flex-direction:column;height:100%}
+header{display:flex;align-items:center;gap:16px;padding:12px 20px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:16px;letter-spacing:-.01em}
+nav{display:flex;gap:4px;margin-left:12px;flex-wrap:wrap}
+nav button{border:0;background:none;padding:8px 14px;border-radius:8px;color:var(--muted);font-weight:500}
+nav button:hover{color:var(--text);background:#161B22}
+nav button[aria-current=page]{background:var(--raised);color:var(--text)}
+nav button.danger[aria-current=page]{background:var(--red-tab);color:var(--red-hi)}
+.hstatus{margin-left:auto;display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)}
+.body{display:flex;flex:1;min-height:0}
+aside{width:290px;flex:none;border-right:1px solid var(--line);padding:18px 14px;display:flex;flex-direction:column;gap:6px;overflow:auto}
+.label{font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.drive{all:unset;cursor:pointer;display:flex;gap:12px;align-items:center;padding:11px 12px;border-radius:10px;border:1px solid transparent}
+.drive:hover{background:#141920}
+.drive[aria-pressed=true]{background:var(--raised);border-color:var(--teal)}
+.drive:focus-visible{outline:2px solid var(--teal)}
+.drive .n{font-weight:600;font-size:14px}
+.drive .s{font-size:12px;color:var(--muted);font-family:var(--mono)}
+.drive .tag{font-size:11px;padding:1px 6px;border-radius:4px;background:#2A313B;color:var(--soft);margin-left:6px;font-family:var(--sans);font-weight:500}
+.ghost{all:unset;cursor:pointer;display:flex;gap:10px;align-items:center;padding:11px 12px;border-radius:10px;border:1px dashed var(--line2);color:var(--muted);margin-top:6px}
+.ghost:hover{color:var(--text);border-color:var(--muted)}
+main{flex:1;min-width:0;overflow:auto;padding:24px 28px 40px}
+.wrap{max-width:1100px;display:flex;flex-direction:column;gap:18px}
+h1{margin:0;font-size:24px;letter-spacing:-.02em}
+h2{margin:0;font-size:15px;font-weight:600}
+.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.between{justify-content:space-between}
+.btn{height:42px;padding:0 18px;border-radius:10px;border:1px solid var(--line2);background:transparent;font-weight:500}
+.btn:hover:not(:disabled){border-color:var(--muted)}
+.btn.primary{background:var(--teal);color:var(--teal-ink);border:0;font-weight:600}
+.btn.primary:hover:not(:disabled){background:var(--teal-hi)}
+.btn.danger{background:var(--red);color:#fff;border:0;font-weight:600}
+.btn:disabled{opacity:.45}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px}
+.tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.tile{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.tile .k{font-size:12px;color:var(--muted)} .tile .v{font-size:26px;font-weight:700;margin-top:4px}
+.map{display:grid;grid-template-columns:repeat(60,minmax(0,1fr));gap:2px}
+.map i{aspect-ratio:1;border-radius:2px;background:#1C232D}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--muted)}
+.legend span{display:flex;align-items:center;gap:6px}.legend b{width:10px;height:10px;border-radius:2px;display:inline-block}
+.axis{display:flex;justify-content:space-between;font:11px var(--mono);color:var(--muted)}
+.note{display:flex;gap:12px;align-items:flex-start;padding:14px 16px;border-radius:12px;font-size:14px}
+.note svg{flex:none;margin-top:1px}
+.note.good{background:var(--teal-bg);border:1px solid var(--teal-line)}
+.note.warn{background:var(--amber-bg);border:1px solid var(--amber-line);color:var(--amber-text)}
+.note.bad{background:var(--red-bg);border:1px solid var(--red-line);color:#F3D2D2}
+.note.info{background:var(--panel);border:1px solid var(--line);color:var(--soft)}
+.note strong{color:var(--text)}
+.bar{height:10px;border-radius:999px;background:#1C232D;overflow:hidden}
+.bar>div{height:100%;background:var(--teal);border-radius:999px;transition:width .4s}
+.bar.red>div{background:var(--red)}
+.field{display:flex;gap:10px;flex-wrap:wrap}
+.input{flex:1;min-width:220px;height:42px;padding:0 12px;border-radius:10px;border:1px solid var(--line2);background:var(--bg)}
+.input:focus{outline:2px solid var(--teal);outline-offset:0;border-color:transparent}
+.chips{display:flex;gap:8px;flex-wrap:wrap}
+.chip{border:1px solid var(--line2);background:transparent;border-radius:999px;padding:6px 12px;font-size:13px;color:var(--muted)}
+.chip[aria-pressed=true]{border-color:var(--teal);color:var(--text);background:var(--teal-bg)}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{text-align:left;font-size:12px;color:var(--muted);font-weight:600;padding:8px 10px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--panel)}
+td{padding:8px 10px;border-bottom:1px solid #1E242D}
+.tablebox{max-height:340px;overflow:auto;border-radius:10px;border:1px solid var(--line)}
+.pill{font-size:12px;padding:2px 8px;border-radius:999px}
+.pill.ok{background:var(--teal-bg);color:var(--teal-hi)} .pill.part{background:var(--amber-bg);color:var(--amber)}
+.opts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.opt{text-align:left;padding:14px;border-radius:10px;background:var(--raised);border:2px solid var(--line)}
+.opt[aria-pressed=true]{background:var(--red-tab);border-color:#F87171}
+.opt .big{display:block;font-size:20px;font-weight:700}.opt .sm{display:block;font-size:12px;color:var(--muted);margin-top:4px}
+.steps{display:flex;gap:8px;flex-wrap:wrap;margin:0;padding:0;list-style:none}
+.steps li{font:12px var(--mono);padding:5px 10px;border-radius:6px;background:var(--raised);border:1px solid var(--line);color:var(--soft)}
+.steps li.v{background:var(--teal-bg);border-color:var(--teal-line);color:var(--teal-hi)}
+.steps li.on{border-color:#F87171;color:var(--text)} .steps li.done{opacity:.55}
+.grid2{display:flex;gap:20px;flex-wrap:wrap;align-items:flex-start}
+.grid2>.mainc{flex:999 1 520px;min-width:0;display:flex;flex-direction:column;gap:16px}
+.grid2>.side{flex:1 1 260px;display:flex;flex-direction:column;gap:14px}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#2A1617;border:1px solid var(--red-line);color:#F8D7D7;padding:12px 16px;border-radius:10px;max-width:640px;box-shadow:0 8px 30px rgba(0,0,0,.4);display:none;z-index:9}
+.toast.show{display:block}
+.empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center;padding:80px 20px;color:var(--muted)}
+.banner{display:flex;gap:12px;align-items:center;padding:10px 20px;background:var(--amber-bg);border-bottom:1px solid var(--amber-line);color:var(--amber-text);font-size:13px;flex-wrap:wrap}
+.banner button{margin-left:auto}
+label.check{display:flex;gap:10px;align-items:flex-start;font-size:13px;color:var(--soft)}
+label.check input{width:18px;height:18px;margin:1px 0 0;accent-color:#F87171}
+@media (max-width:900px){aside{width:240px}.tiles,.opts{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style>
+</head>
+<body>
+<div class="app">
+  <div id="banner"></div>
+  <header>
+    <div class="brand"><img src="/icon.svg" width="28" height="28" alt="">DriveRecover</div>
+    <nav aria-label="Main">
+      <button data-page="recover">Recover</button>
+      <button data-page="image">Create image</button>
+      <button data-page="wipe" class="danger">Secure wipe</button>
+    </nav>
+    <div class="hstatus" id="hstatus"></div>
+  </header>
+  <div class="body">
+    <aside aria-label="Drives">
+      <div class="row between" style="padding:0 6px 6px"><span class="label">Drives</span>
+        <button class="chip" id="refresh" title="Refresh drive list" aria-label="Refresh drive list" style="padding:4px 8px">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="M20 4v5h-5"/></svg></button></div>
+      <div id="drives" style="display:flex;flex-direction:column;gap:4px"></div>
+      <button class="ghost" id="openimg"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Open disk image…</button>
+    </aside>
+    <main id="main"></main>
+  </div>
+</div>
+<div class="toast" id="toast" role="alert"></div>
+
+<script>
+"use strict";
+const TOKEN = new URLSearchParams(location.hash.slice(1)).get("t") || "";
+const S = {sources: [], sel: null, page: "recover", job: null, files: [], analyses: {}, admin: true,
+           system: "", demo: false, out: "", dest: "", types: {Photos:1, Documents:1, Videos:1, Audio:1, Other:1},
+           passes: 1, custom: 7, verify: true, confirm: "", ssdAck: false, showCarve: false, eraseHelp: {}};
+const COLORS = {data: "#2DD4BF", random: "#8B5CF6", zero: "#2A313B", wiped: "#FCD34D"};
+const GROUPS = {Photos: ["jpg","png","gif","bmp","webp","heic"], Documents: ["pdf","docx","xlsx","pptx","doc","xls","ppt","epub","msg"],
+                Videos: ["mp4","mov","avi"], Audio: ["mp3","wav","m4a"], Other: ["zip","jar","sqlite","ole"]};
+const PAT = ["0x00","0xFF","random","0x55","0xAA","random","0x924924"];
+
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+function human(n){ n = +n || 0; const u = ["B","KB","MB","GB","TB"]; let i = 0; while (n >= 1024 && i < 4){ n /= 1024; i++; } return i ? n.toFixed(1) + " " + u[i] : n + " B"; }
+function dur(s){ if (s == null || !isFinite(s)) return "estimating…"; s = Math.round(s); if (s < 60) return s + " s"; if (s < 3600) return Math.round(s/60) + " min"; return (s/3600).toFixed(1) + " h"; }
+
+async function api(path, body){
+  const opt = {headers: {"X-Token": TOKEN}};
+  if (body !== undefined){ opt.method = "POST"; opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
+  const r = await fetch(path, opt);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || ("Request failed (" + r.status + ")"));
+  return j;
+}
+let toastT;
+function toast(msg){ const t = $("#toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 7000); }
+async function act(fn){ try { return await fn(); } catch (e) { toast(e.message); } }
+
+const cur = () => S.sources.find(d => d.id === S.sel);
+const running = () => S.job && S.job.state === "running";
+
+// ------------------------------------------------------------------ icons
+const IC = {
+  HDD: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="15" cy="12" r="3.5"/><path d="M6 16h3"/>',
+  SSD: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>',
+  Flash: '<path d="M7 3h10v6l2 2v10H5V11l2-2z"/><path d="M10 6h1M13 6h1"/>',
+  Image: '<path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5"/><circle cx="12" cy="14" r="3"/>',
+  shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M9 12l2 2 4-4"/>',
+  check: '<circle cx="12" cy="12" r="9"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/>',
+  warn: '<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18h.01"/>',
+  x: '<circle cx="12" cy="12" r="9"/><path d="M9 9l6 6M15 9l-6 6"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5h.01"/>'
+};
+const icon = (k, c = "currentColor", s = 20) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="${c}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${IC[k] || IC.HDD}</svg>`;
+const kindIcon = (d) => icon(d.kind === "HDD" || d.kind === "Drive" ? "HDD" : d.kind === "Flash" ? "Flash" : d.kind === "Image" ? "Image" : "SSD", d.id === S.sel ? "#E6EDF3" : "#9AA4B2", 22);
+const label = (d) => (S.system === "windows" && d.number != null && !d.image ? "Disk " + d.number : d.path.split(/[\\/]/).pop()) +
+                     (d.volumes && d.volumes.length && S.system === "windows" ? " (" + d.volumes.join(" ") + ")" : "");
+
+// ------------------------------------------------------------------ render
+function renderChrome(){
+  document.querySelectorAll("nav button").forEach(b => b.setAttribute("aria-current", b.dataset.page === S.page ? "page" : "false"));
+  $("#hstatus").innerHTML = S.page === "wipe"
+    ? `${icon("warn", "#FCA5A5", 16)} Writes to the selected drive`
+    : `${icon("shield", "#2DD4BF", 16)} Read-only — the source drive is never written`;
+  $("#banner").innerHTML = S.demo
+    ? `<div class="banner">${icon("info", "#FCD34D", 18)} Demo mode: these are practice drives stored as files. No real disk is touched.</div>`
+    : (!S.admin ? `<div class="banner">${icon("warn", "#FCD34D", 18)} DriveRecover isn't running as administrator, so it can't read or wipe drives. Disk image files still work.<button class="btn" id="elev">Restart as administrator</button></div>` : "");
+  const eb = $("#elev"); if (eb) eb.onclick = () => act(async () => { const r = await api("/api/elevate", {}); if (!r.ok) toast("Couldn't get administrator rights."); else document.body.innerHTML = '<div class="empty">Restarting as administrator… you can close this window.</div>'; });
+
+  $("#drives").innerHTML = S.sources.length ? S.sources.map(d => `
+    <button class="drive" data-id="${esc(d.id)}" aria-pressed="${d.id === S.sel}">
+      ${kindIcon(d)}
+      <span style="display:flex;flex-direction:column;gap:2px;min-width:0">
+        <span class="n">${esc(d.name)}${d.system ? '<span class="tag">System</span>' : ""}</span>
+        <span class="s">${esc(label(d))} · ${esc(d.kind)} · ${human(d.size)}</span>
+      </span></button>`).join("")
+    : `<p class="muted" style="padding:0 8px;font-size:13px">${esc(S.diskError || "No drives found.")}</p>`;
+  document.querySelectorAll(".drive").forEach(b => b.onclick = () => { if (running()) return toast("Wait for the current task to finish, or cancel it."); S.sel = b.dataset.id; S.confirm = ""; S.ssdAck = false; S.showCarve = false; render(); });
+}
+
+function header(d, extra = ""){
+  return `<div class="row between" style="align-items:flex-end">
+    <div><h1>${esc(d.name)}</h1>
+    <p class="muted" style="margin:6px 0 0">${esc(label(d))} · ${esc(d.kind)} · ${human(d.size)}${d.volumes && d.volumes.length && S.system !== "windows" ? " · " + esc(d.volumes.join(", ")) : ""}</p></div>
+    <div class="row">${extra}</div></div>`;
+}
+
+function renderMap(map){
+  const cells = [];
+  for (let i = 0; i < 600; i++) cells.push(`<i style="background:${map && map[i] ? COLORS[map[i]] : "#1C232D"}"></i>`);
+  const sz = cur() ? cur().size : 0;
+  return `<section class="card" aria-label="Sector map" style="display:flex;flex-direction:column;gap:14px">
+    <div class="row between"><h2>Sector map</h2><div class="legend">
+      <span><b style="background:#2DD4BF"></b>Data</span><span><b style="background:#8B5CF6"></b>High-entropy</span>
+      <span><b style="background:#2A313B"></b>Empty</span><span><b style="background:#FCD34D"></b>Wiped</span></div></div>
+    <div class="map" role="img" aria-label="Map of what each region of the drive contains">${cells.join("")}</div>
+    <div class="axis"><span>0</span><span>${human(sz/4)}</span><span>${human(sz/2)}</span><span>${human(sz*3/4)}</span><span>${human(sz)}</span></div></section>`;
+}
+
+function tiles(st){
+  const t = Object.values(st || {}).reduce((a, b) => a + b, 0) || 0;
+  const p = (k) => t ? (st[k] / t * 100).toFixed(1) + "%" : "—";
+  return `<div class="tiles">
+    <div class="tile"><div class="k">Recoverable data</div><div class="v" style="color:#5EEAD4">${p("data")}</div></div>
+    <div class="tile"><div class="k">High-entropy</div><div class="v" style="color:#C4B5FD">${p("random")}</div></div>
+    <div class="tile"><div class="k">Empty / zeroed</div><div class="v">${p("zero")}</div></div>
+    <div class="tile"><div class="k">Wipe patterns</div><div class="v" style="color:#FCD34D">${p("wiped")}</div></div></div>`;
+}
+
+function verdictNote(v){
+  const cls = v.level === "good" || v.level === "some" ? "good" : v.level === "encrypted" ? "warn" : "bad";
+  const ic = cls === "good" ? icon("check", "#5EEAD4", 22) : cls === "warn" ? icon("warn", "#FCD34D", 22) : icon("x", "#FCA5A5", 22);
+  return `<div class="note ${cls}">${ic}<div><strong>${esc(v.title)}</strong> <span style="color:#B6C2CF">${esc(v.message)}</span></div></div>`;
+}
+
+function progressBlock(j, title){
+  const p = j.progress || {};
+  const pct = Math.max(0, Math.min(100, p.pct || 0));
+  const right = p.total ? `${human(p.done || 0)} / ${human(p.total)}${p.speed ? " · " + human(p.speed) + "/s" : ""} · ${dur(p.eta)} left` : "starting…";
+  return `<div class="card" style="display:flex;flex-direction:column;gap:12px">
+    <div class="row between"><strong style="font-size:15px">${esc(title)} ${pct.toFixed(0)}%</strong><span class="mono muted" style="font-size:12px">${right}</span></div>
+    <div class="bar ${j.kind === "wipe" ? "red" : ""}" role="progressbar" aria-valuenow="${pct.toFixed(0)}" aria-valuemin="0" aria-valuemax="100" aria-label="${esc(title)}"><div style="width:${pct}%"></div></div>
+    <div class="row"><button class="btn" id="cancel">${j.kind === "wipe" ? "Stop wipe" : "Cancel"}</button></div></div>`;
+}
+
+// ---------------------------------------------------------------- recover
+function pageRecover(d){
+  const j = S.job && S.job.meta && S.job.meta.source === d.id ? S.job : null;
+  const an = S.analyses[d.id];
+  let html = header(d, `
+    <button class="btn" id="analyze" ${running() ? "disabled" : ""}>${an ? "Re-analyze" : "Analyze drive"}</button>
+    <button class="btn primary" id="startrec" ${running() ? "disabled" : ""}>Start recovery</button>`);
+  if (d.ssd && (!d.image || d.demo)) html += `<div class="note warn">${icon("warn", "#FCD34D", 20)}<div><strong style="color:#FCD34D">This is an SSD or flash drive.</strong> If TRIM is on, the drive erases deleted files by itself within minutes, so recovery is often impossible. It's still worth a scan — especially for files deleted very recently.</div></div>`;
+
+  if (j && j.kind === "analyze"){
+    const p = j.progress || {};
+    if (j.state === "running") html += progressBlock(j, "Analyzing");
+    html += tiles(j.state === "done" ? j.result.stats : p.stats) + renderMap(j.state === "done" ? j.result.map : p.map);
+    if (j.state === "done") html += verdictNote(j.result.verdict);
+    if (j.state === "error") html += `<div class="note bad">${icon("x", "#FCA5A5", 20)}<div>${esc(j.error)}</div></div>`;
+  } else if (j && j.kind === "carve"){
+    html += carveView(j);
+  } else if (an){
+    html += tiles(an.stats) + renderMap(an.map) + verdictNote(an.verdict);
+  } else if (!S.showCarve) {
+    html += `<div class="card" style="display:flex;flex-direction:column;gap:10px">
+      <h2>Before you start</h2>
+      <ul style="margin:0;padding-left:18px;color:#B6C2CF;line-height:1.7">
+        <li><strong style="color:#E6EDF3">Stop using this drive.</strong> Every new file can overwrite the deleted ones.</li>
+        <li>Save recovered files to a <strong style="color:#E6EDF3">different drive</strong>.</li>
+        <li>Is the drive clicking or very slow? Use <strong style="color:#E6EDF3">Create image</strong> first, then recover from the copy.</li>
+        <li><strong style="color:#E6EDF3">Analyze drive</strong> takes a minute or two and shows how much is recoverable.</li>
+      </ul></div>`;
+  }
+  if (S.showCarve && !running()) html += carveSetup();
+  return html;
+}
+
+function carveSetup(){
+  return `<section class="card" aria-label="Recovery settings" style="display:flex;flex-direction:column;gap:14px">
+    <h2>Recover files</h2>
+    <label for="out" class="muted" style="font-size:13px">Save recovered files to (must be a different drive)</label>
+    <div class="field"><input class="input mono" id="out" value="${esc(S.out)}" placeholder="${S.system === "windows" ? "D:\\Recovered" : "/media/backup/Recovered"}" spellcheck="false">
+      <button class="btn" id="browseout">Browse…</button></div>
+    <div><div class="muted" style="font-size:13px;margin-bottom:8px">File types</div>
+      <div class="chips">${Object.keys(S.types).map(g => `<button class="chip" data-g="${g}" aria-pressed="${!!S.types[g]}">${g}</button>`).join("")}</div></div>
+    <div class="row"><button class="btn primary" id="gocarve">Start recovery</button><button class="btn" id="nocarve">Back</button></div>
+  </section>`;
+}
+
+function carveView(j){
+  const p = j.progress || {};
+  let html = "";
+  if (j.state === "running") html += progressBlock(j, "Recovering");
+  const byGroup = {};
+  for (const f of S.files) byGroup[f.group] = (byGroup[f.group] || 0) + 1;
+  if (j.state === "done" || j.state === "cancelled"){
+    const n = j.result ? j.result.found : S.files.length;
+    html += `<div class="note ${n ? "good" : "info"}">${icon(n ? "check" : "info", n ? "#5EEAD4" : "#9AA4B2", 22)}<div><strong>${j.state === "cancelled" ? "Recovery stopped." : "Recovery finished."}</strong>
+      <span style="color:#B6C2CF"> ${n} file${n === 1 ? "" : "s"} saved (${human(j.result ? j.result.bytes : 0)}) to <span class="mono">${esc(j.meta.out)}</span>. Files get new names because original names aren't stored with the data.</span></div></div>
+      <div class="row"><button class="btn primary" id="openout">Open folder</button><button class="btn" id="again">Done</button></div>`;
+  }
+  if (j.state === "error") html += `<div class="note bad">${icon("x", "#FCA5A5", 20)}<div>${esc(j.error)}</div></div>`;
+  html += `<div class="tiles">${["Photos","Documents","Videos","Audio"].map(g => `<div class="tile"><div class="k">${g}</div><div class="v">${byGroup[g] || 0}</div></div>`).join("")}</div>`;
+  const rows = S.files.slice(-300).reverse().map(f => `<tr><td class="mono">${esc(f.file.split("/").pop())}</td><td>${esc(f.group)}</td><td class="mono">${human(f.size)}</td>
+     <td><span class="pill ${f.intact ? "ok" : "part"}">${f.intact ? "Complete" : "Partial"}</span></td></tr>`).join("");
+  html += `<section class="card" aria-label="Recovered files" style="display:flex;flex-direction:column;gap:12px">
+    <div class="row between"><h2>Recovered files</h2><span class="muted" style="font-size:13px">${S.files.length} found${S.files.length > 300 ? " · showing latest 300" : ""}</span></div>
+    ${S.files.length ? `<div class="tablebox"><table><thead><tr><th scope="col">File</th><th scope="col">Type</th><th scope="col">Size</th><th scope="col">Status</th></tr></thead><tbody>${rows}</tbody></table></div>`
+      : `<p class="muted" style="margin:0">${j.state === "running" ? "Files appear here as they're found." : "No files were found."}</p>`}
+  </section>`;
+  return html;
+}
+
+// ------------------------------------------------------------------ image
+function pageImage(d){
+  const j = S.job && S.job.kind === "image" && S.job.meta.source === d.id ? S.job : null;
+  let html = header(d);
+  html += `<p class="muted" style="margin:0;max-width:720px">Makes a complete copy of the drive as one file, skipping unreadable sectors. Use this first for drives that click, freeze or are very slow — then recover from the copy without stressing the drive again.</p>`;
+  if (j && j.state === "running") html += progressBlock(j, "Copying");
+  else if (j && j.state === "done") html += `<div class="note good">${icon("check", "#5EEAD4", 22)}<div><strong>Image created.</strong> <span style="color:#B6C2CF">${human(j.result.size)} saved to <span class="mono">${esc(j.result.dest)}</span>. ${j.result.bad_chunks ? j.result.bad_chunks + " region(s) had unreadable sectors (filled with zeros)." : "No read errors."}</span></div></div>
+      <div class="row"><button class="btn primary" id="recimg">Recover from this image</button></div>`;
+  else if (j && j.state === "error") html += `<div class="note bad">${icon("x", "#FCA5A5", 20)}<div>${esc(j.error)}</div></div>`;
+  else if (j && j.state === "cancelled") html += `<div class="note info">${icon("info", "#9AA4B2", 20)}<div>Copy cancelled. The partial image file was kept.</div></div>`;
+  if (!running()) html += `<section class="card" style="display:flex;flex-direction:column;gap:12px">
+    <label for="dest" class="muted" style="font-size:13px">Save image as (needs ${human(d.size)} free on a different drive)</label>
+    <div class="field"><input class="input mono" id="dest" value="${esc(S.dest)}" placeholder="${S.system === "windows" ? "D:\\drive.img" : "/media/backup/drive.img"}" spellcheck="false"><button class="btn" id="browsedest">Browse…</button></div>
+    <div class="row"><button class="btn primary" id="goimg">Create image</button></div></section>`;
+  return html;
+}
+
+// ------------------------------------------------------------------- wipe
+function pageWipe(d){
+  const j = S.job && S.job.kind === "wipe" && S.job.meta.source === d.id ? S.job : null;
+  let html = `<div><h1>Secure wipe</h1><p class="muted" style="margin:8px 0 0;max-width:720px">Overwrites every sector, then reads the last pass back to verify. Afterwards nothing on the drive can be recovered — by this app or any other.</p></div>`;
+  if (j && j.state === "running"){
+    const p = j.progress || {};
+    const steps = PAT.slice(0, 0);
+    const plan = Array.from({length: j.meta.passes}, (_, i) => PAT[i % PAT.length]);
+    html += `<div class="card"><div class="row" style="gap:14px">${kindIcon(d)}<div><div style="font-weight:600">${esc(d.name)}</div><div class="mono muted" style="font-size:12px">${esc(label(d))}</div></div></div></div>`;
+    html += progressBlock(j, p.phase === "verify" ? "Verifying" : p.phase === "prepare" ? "Taking drive offline" : `Pass ${p.pass || 1} of ${j.meta.passes}`);
+    html += `<ol class="steps">${plan.map((s, i) => `<li class="${(p.pass || 1) - 1 > i || p.phase === "verify" ? "done" : (p.pass || 1) - 1 === i && p.phase === "wipe" ? "on" : ""}">pass ${i + 1} · ${s}</li>`).join("")}<li class="v ${p.phase === "verify" ? "on" : ""}">verify</li></ol>`;
+    html += `<div class="note warn">${icon("warn", "#FCD34D", 20)}<div>Stopping now leaves the drive partly wiped. Keep the computer awake until this finishes.</div></div>`;
+    return html;
+  }
+  if (j && (j.state === "done" || j.state === "error" || j.state === "cancelled")){
+    if (j.state === "done" && j.result.ok) html += `<div class="note good">${icon("check", "#5EEAD4", 22)}<div><strong>Wipe complete and verified.</strong> <span style="color:#B6C2CF">${j.result.passes} pass${j.result.passes > 1 ? "es" : ""} over ${human(j.result.size)}${j.result.verified ? ", every byte checked" : ""}. ${S.system === "windows" && !d.image ? "To use the drive again, open Disk Management and initialize it." : ""}</span></div></div>`;
+    else if (j.state === "done") html += `<div class="note bad">${icon("x", "#FCA5A5", 22)}<div><strong>Verification failed in ${j.result.bad_regions} region(s).</strong> The drive may have bad sectors or be redirecting writes. Don't trust this wipe — use the drive's own Secure Erase, or physically destroy it.</div></div>`;
+    else if (j.state === "cancelled") html += `<div class="note warn">${icon("warn", "#FCD34D", 22)}<div><strong>Wipe stopped.</strong> The drive is only partly wiped. Run the wipe again to finish.</div></div>`;
+    else html += `<div class="note bad">${icon("x", "#FCA5A5", 22)}<div><strong>Wipe failed.</strong> ${esc(j.error)}</div></div>`;
+  }
+  html += `<div class="grid2"><div class="mainc">`;
+  html += `<section class="card row" aria-label="Target drive" style="gap:14px">${kindIcon(d)}<div style="flex:1;min-width:200px"><div style="font-size:16px;font-weight:600">${esc(d.name)}</div>
+      <div class="mono muted" style="font-size:13px;margin-top:3px">${esc(label(d))} · ${esc(d.kind)} · ${human(d.size)}</div></div></section>`;
+  if (d.system){
+    html += `<div class="note bad">${icon("x", "#FCA5A5", 22)}<div><strong>This is the drive your computer is running from.</strong> It can't be wiped while Windows (or your OS) is using it. Boot from a USB stick, or use Windows' "Reset this PC → Remove everything → Clean the drive".</div></div></div>${sideNotes(d)}</div>`;
+    return html;
+  }
+  const n = S.passes === "c" ? Math.max(1, Math.min(35, S.custom | 0)) : S.passes;
+  const plan = Array.from({length: n}, (_, i) => PAT[i % PAT.length]);
+  const hrs = d.size / (150 * 1048576) * (n + (S.verify ? 1 : 0)) / 3600;
+  const opt = (v, big, sm) => `<button class="opt" data-p="${v}" aria-pressed="${S.passes === v}"><span class="big">${big}</span><span class="sm">${sm}</span></button>`;
+  html += `<section class="card" aria-label="Passes" style="display:flex;flex-direction:column;gap:14px"><h2>Number of passes</h2>
+    <div class="opts">${opt(1, "1 pass", "Recommended for HDDs · NIST 800-88")}${opt(3, "3 passes", "0x00 · 0xFF · random")}${opt(5, "5 passes", "Adds 0x55 · 0xAA")}
+    ${opt("c", "Custom", `<label>Passes <input type="number" id="custom" min="1" max="35" value="${S.custom}" style="width:56px;background:#0E1116;border:1px solid #3A4452;border-radius:6px;padding:2px 6px"></label>`)}</div>
+    <ol class="steps">${plan.map((s, i) => `<li>pass ${i + 1} · ${s}</li>`).join("")}${S.verify ? '<li class="v">verify</li>' : ""}</ol>
+    <label class="check"><input type="checkbox" id="verify" ${S.verify ? "checked" : ""}> Verify by reading the last pass back (recommended)</label>
+    <p style="margin:0;font-size:13px" class="muted">Estimated time: <strong style="color:#E6EDF3">≈ ${hrs < 1 ? Math.max(1, Math.round(hrs * 60)) + " min" : hrs.toFixed(1) + " h"}</strong> at ~150 MB/s</p></section>`;
+  const needAck = d.ssd && (!d.image || d.demo);
+  const armed = S.confirm.trim() === d.confirm && (!needAck || S.ssdAck);
+  html += `<section class="card" aria-label="Confirm" style="background:#1A1214;border-color:#5B2328;display:flex;flex-direction:column;gap:12px">
+    ${needAck ? `<label class="check"><input type="checkbox" id="ssdack" ${S.ssdAck ? "checked" : ""}> I understand overwriting can't reach an SSD's spare blocks, and the drive's built-in Secure Erase is the better choice.</label>` : ""}
+    <label for="confirm" style="line-height:1.5">All data on <strong>${esc(d.name)}</strong> will be permanently destroyed. Type <span class="mono" style="background:#2A1617;padding:2px 6px;border-radius:4px;color:#FCA5A5">${esc(d.confirm)}</span> to confirm.</label>
+    <div class="field"><input class="input mono" id="confirm" value="${esc(S.confirm)}" placeholder="${esc(d.confirm)}" autocomplete="off" spellcheck="false" style="border-color:#5B2328">
+    <button class="btn danger" id="gowipe" ${armed && !running() ? "" : "disabled"}>Wipe drive</button></div></section>`;
+  html += `</div>${sideNotes(d)}</div>`;
+  return html;
+}
+
+function sideNotes(d){
+  let h = `<aside class="side" aria-label="About passes" style="width:auto;border:0;padding:0;overflow:visible">
+    <div class="card" style="font-size:13px;color:#B6C2CF"><h2 style="margin-bottom:8px;font-size:14px">How many passes do I need?</h2>
+    On a hard drive, <strong style="color:#E6EDF3">one pass is enough</strong> — it meets NIST SP 800-88. More passes take longer and are offered for policies that require them.</div>`;
+  if (d.ssd && (!d.image || d.demo)) h += `<div class="note warn" style="flex-direction:column;font-size:13px"><strong style="color:#FCD34D;display:flex;gap:8px;align-items:center">${icon("warn", "#FCD34D", 16)}This is an SSD / flash drive</strong>
+    Passes can't reach the spare blocks inside an SSD. Use the drive's own erase instead:<span class="mono" style="font-size:12px;color:#F3E6C0;word-break:break-word">${esc(S.eraseHelp[d.id] || "…")}</span></div>`;
+  return h + `</aside>`;
+}
+
+// ------------------------------------------------------------------ main
+function render(){
+  renderChrome();
+  const d = cur();
+  const m = $("#main");
+  const keep = document.activeElement && document.activeElement.id;
+  const caret = keep && document.activeElement.selectionStart;
+  if (!d){ m.innerHTML = `<div class="empty">${icon("HDD", "#9AA4B2", 40)}<div>Select a drive on the left, or open a disk image.</div></div>`; return; }
+  if (d.ssd && (!d.image || d.demo) && S.page === "wipe" && !S.eraseHelp[d.id]){
+    S.eraseHelp[d.id] = "…";
+    api("/api/secure-erase-help", {source: d.id}).then(r => { S.eraseHelp[d.id] = r.text; render(); }).catch(() => {});
+  }
+  m.innerHTML = `<div class="wrap">${S.page === "recover" ? pageRecover(d) : S.page === "image" ? pageImage(d) : pageWipe(d)}</div>`;
+  bind();
+  if (keep){ const el = document.getElementById(keep); if (el){ el.focus(); try { if (caret != null) el.setSelectionRange(caret, caret); } catch(e){} } }
+}
+
+function bind(){
+  const on = (id, fn, ev = "click") => { const e = document.getElementById(id); if (e) e.addEventListener(ev, fn); };
+  on("cancel", () => act(() => api("/api/cancel", {})));
+  on("analyze", () => act(async () => { S.showCarve = false; S.job = await api("/api/analyze", {source: S.sel}); render(); poll(); }));
+  on("startrec", () => { S.showCarve = true; if (S.job && S.job.kind === "carve" && S.job.state !== "running") S.job = null; render(); });
+  on("nocarve", () => { S.showCarve = false; render(); });
+  on("out", e => S.out = e.target.value, "input");
+  on("dest", e => S.dest = e.target.value, "input");
+  on("browseout", () => act(async () => { const r = await api("/api/pick", {kind: "folder"}); if (r.path){ S.out = r.path; render(); } }));
+  on("browsedest", () => act(async () => { const r = await api("/api/pick", {kind: "save"}); if (r.path){ S.dest = r.path; render(); } }));
+  document.querySelectorAll(".chip[data-g]").forEach(c => c.onclick = () => { S.types[c.dataset.g] = S.types[c.dataset.g] ? 0 : 1; render(); });
+  on("gocarve", () => act(async () => {
+    const types = Object.keys(S.types).filter(g => S.types[g]).flatMap(g => GROUPS[g]);
+    if (!types.length) throw new Error("Pick at least one file type.");
+    const all = Object.values(S.types).every(Boolean);
+    S.files = []; S.showCarve = false;
+    S.job = await api("/api/carve", {source: S.sel, out: S.out, types: all ? null : types}); render(); poll();
+  }));
+  on("openout", () => act(() => api("/api/open-folder", {path: S.job.meta.out})));
+  on("again", () => { S.job = null; render(); });
+  on("goimg", () => act(async () => { S.job = await api("/api/image", {source: S.sel, dest: S.dest}); render(); poll(); }));
+  on("recimg", () => act(async () => { const r = await api("/api/open-image", {path: S.job.result.dest}); apply(r.state); S.sel = r.source.id; S.page = "recover"; S.job = null; render(); }));
+  document.querySelectorAll(".opt[data-p]").forEach(b => b.onclick = (e) => { if (e.target.id === "custom") return; S.passes = b.dataset.p === "c" ? "c" : +b.dataset.p; render(); });
+  on("custom", e => { S.custom = Math.max(1, Math.min(35, +e.target.value || 1)); S.passes = "c"; render(); }, "change");
+  on("verify", e => { S.verify = e.target.checked; render(); }, "change");
+  on("ssdack", e => { S.ssdAck = e.target.checked; render(); }, "change");
+  on("confirm", e => { S.confirm = e.target.value; const d = cur(); const b = $("#gowipe"); if (b) b.disabled = !(S.confirm.trim() === d.confirm && (!(d.ssd && (!d.image || d.demo)) || S.ssdAck)); }, "input");
+  on("gowipe", () => act(async () => {
+    const d = cur(); const n = S.passes === "c" ? S.custom : S.passes;
+    S.job = await api("/api/wipe", {source: d.id, passes: n, verify: S.verify, confirm: S.confirm}); S.confirm = ""; render(); poll();
+  }));
+}
+
+let polling = false;
+async function poll(){
+  if (polling) return; polling = true;
+  try {
+    while (S.job && S.job.state === "running"){
+      await new Promise(r => setTimeout(r, 500));
+      const j = await api("/api/job?since=" + S.files.length);
+      if (!j) break;
+      if (j.files && j.files.length) S.files.push(...j.files);
+      S.job = j;
+      if (j.kind === "analyze" && j.state === "done") S.analyses[j.meta.source] = j.result;
+      render();
+    }
+    if (S.job && S.job.kind === "wipe" && S.job.state !== "running"){ delete S.analyses[S.job.meta.source]; refresh(true); }
+  } catch (e) { toast(e.message); } finally { polling = false; }
+}
+
+function apply(st){
+  S.sources = st.sources; S.admin = st.admin; S.system = st.system; S.demo = st.demo; S.diskError = st.disk_error;
+  if (!S.sel || !cur()){ const first = S.sources.find(d => !d.system) || S.sources[0]; S.sel = first ? first.id : null; }
+}
+async function refresh(post){ const st = post ? await api("/api/refresh", {}) : await api("/api/state"); apply(st); if (st.job && !S.job){ S.job = st.job; } render(); if (running()) poll(); }
+
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => { S.page = b.dataset.page; S.confirm = ""; render(); });
+$("#refresh").onclick = () => act(() => refresh(true));
+$("#openimg").onclick = () => act(async () => {
+  if (running()) throw new Error("Wait for the current task to finish, or cancel it.");
+  let p = (await api("/api/pick", {kind: "open"})).path;
+  if (!p) p = prompt("Path to a disk image file (.img, .dd, .raw):") || "";
+  if (!p) return;
+  const r = await api("/api/open-image", {path: p}); apply(r.state); S.sel = r.source.id; render();
+});
+setInterval(() => api("/api/ping", {}).catch(() => {}), 5000);
+api("/api/ping", {}).catch(() => {});
+refresh(false).catch(e => { $("#main").innerHTML = `<div class="empty">Couldn't connect to DriveRecover. Close this window and start the app again.<br><span class="mono">${esc(e.message)}</span></div>`; });
+</script>
+</body>
+</html>

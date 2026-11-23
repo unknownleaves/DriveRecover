@@ -1,0 +1,83 @@
+# DriveRecover
+
+Recover deleted files, image failing drives, and securely wipe drives on Windows 11/10, macOS and Linux (Debian, Ubuntu, Fedora…).
+
+- **Recover:** scans every byte of a drive for photos, documents, videos, audio and archives. It works after deletion, a quick format, or a damaged file system. The source drive is opened read-only and never written to.
+- **Analyze:** a sector map shows how much of the drive still holds data and how much is empty or wiped, so you know what to expect before recovering.
+- **Create image:** copies a failing drive to one file, skipping unreadable sectors, so you can recover from the copy.
+- **Secure wipe:** 1–35 passes, then reads the last pass back to verify it. It refuses to wipe the drive your computer is running from, and you have to type a phrase like `WIPE DISK 1` to confirm.
+
+## What's possible and what isn't
+
+| Situation | Recoverable? |
+|---|---|
+| Deleted, emptied Recycle Bin, quick format (hard drive) | Usually yes, until new files overwrite the space |
+| Deleted on an SSD with TRIM on (most modern PCs) | Often not: the SSD erases deleted blocks within minutes |
+| Overwritten by a wipe (1, 3, 5 or 35 passes) | **No.** No software or lab can recover overwritten data |
+
+One overwrite pass is enough on modern hard drives (NIST SP 800-88). Passes **cannot** reliably wipe SSDs because their spare blocks are hidden from software. For SSDs, use the drive's own Secure Erase or Sanitize (the app shows how).
+
+## Windows 11 (quickest)
+
+1. Install Python 3.9+ from python.org and tick **Add python.exe to PATH**.
+2. Double-click **`build_windows.bat`**. It creates `dist\DriveRecover.exe` with the app icon.
+3. Run `DriveRecover.exe`. Windows asks for administrator rights, which the app needs to read drives.
+
+To run without building, double-click `run_windows.bat`.
+
+The `.exe` isn't code-signed, so SmartScreen may warn the first time. Choose **More info → Run anyway**.
+
+## macOS
+
+```bash
+./build_mac.sh        # creates dist/DriveRecover.app
+```
+The app asks for your password to read drives. macOS may also ask you to allow **Full Disk Access** in System Settings → Privacy & Security.
+
+## Linux (Debian/Ubuntu)
+
+```bash
+sudo apt install python3-venv dpkg zenity
+./build_linux.sh      # creates dist/DriveRecover and a .deb
+sudo apt install ./dist/driverecover_1.0.0_amd64.deb
+```
+Or run from source with `./run.sh`. It asks for your password through polkit. The window opens in Chrome, Chromium or Edge, or in a native window if `pywebview` is installed.
+
+## Try it safely first
+
+```bash
+python DriveRecover.py --demo
+```
+Demo mode uses practice drives stored as files, so no real disk is touched. You can analyze, recover, image and wipe them freely.
+
+## Command line
+
+```bash
+python driverecover-cli.py list
+python driverecover-cli.py analyze \\.\PhysicalDrive1
+python driverecover-cli.py carve   \\.\PhysicalDrive1 -o D:\Recovered --types jpg,pdf,docx
+python driverecover-cli.py image   \\.\PhysicalDrive1 D:\drive.img
+python driverecover-cli.py wipe    \\.\PhysicalDrive1 --passes 3
+```
+On macOS use `/dev/rdisk2`; on Linux use `/dev/sdb`.
+
+## Tips for the best recovery
+
+1. Stop using the drive straight away. Every write can overwrite deleted files.
+2. Always save recovered files to a **different** drive. The app blocks saving to the source drive.
+3. Is the drive clicking or very slow? Use **Create image** first, then recover from the image.
+4. Recovered files get new names, because original names and folders aren't stored with the file data. Files stored in scattered pieces may come back partly damaged.
+
+## Supported file types
+
+JPEG, PNG, GIF, BMP, WebP, HEIC, PDF, DOCX/XLSX/PPTX, DOC/XLS/PPT, EPUB, ZIP, JAR, MP4, MOV, M4A, AVI, WAV, MP3, SQLite.
+
+## How it's built
+
+The app uses only Python's standard library, with optional `pywebview` for a native window. It's made of:
+- `driverecover/core.py`: the recovery, analysis, imaging and wipe engine
+- `driverecover/disks.py`: the per-OS drive layer (PowerShell Storage cmdlets, `diskutil`, `lsblk`)
+- `driverecover/server.py`: a local server bound to 127.0.0.1, protected by a random per-launch token
+- `driverecover/ui/index.html`: the interface
+
+The interface opens in a native window, or as a chromeless Microsoft Edge app window on Windows.
