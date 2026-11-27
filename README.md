@@ -17,7 +17,26 @@ Recover deleted files, image failing drives, and securely wipe drives on Windows
 
 One overwrite pass is enough on modern hard drives (NIST SP 800-88). Passes **cannot** reliably wipe SSDs because their spare blocks are hidden from software. For SSDs, use the drive's own Secure Erase or Sanitize (the app shows how).
 
-## Windows 11 (quickest)
+## Windows 11: one-line install
+
+Open **PowerShell** (Start, then type "PowerShell") and paste:
+
+```powershell
+irm https://raw.githubusercontent.com/unknownleaves/driverecover/main/install.ps1 | iex
+```
+
+The script:
+- installs Python 3.12 if you don't have it
+- downloads and builds DriveRecover
+- installs it to `%LOCALAPPDATA%\Programs\DriveRecover`
+- adds Start Menu and Desktop shortcuts
+- registers the app in **Settings → Apps** so you can uninstall it there
+
+Installing doesn't need admin rights. The app asks for them when it starts.
+
+From a downloaded copy, run `powershell -ExecutionPolicy Bypass -File .\install.ps1`. Add `-NoDesktopShortcut` to skip the Desktop shortcut, or `-Uninstall` to remove the app.
+
+## Windows 11: build it yourself
 
 1. Install Python 3.9+ from python.org and tick **Add python.exe to PATH**.
 2. Double-click **`build_windows.bat`**. It creates `dist\DriveRecover.exe` with the app icon.
