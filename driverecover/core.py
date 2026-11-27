@@ -668,8 +668,11 @@ def pattern_name(p):
     return "random" if p == "random" else "0x" + p.hex().upper()
 
 
-def pass_plan(passes):
-    return [PASS_PATTERNS[i % len(PASS_PATTERNS)] for i in range(passes)]
+def pass_plan(passes, final_zero=False):
+    plan = [PASS_PATTERNS[i % len(PASS_PATTERNS)] for i in range(passes)]
+    if final_zero and passes > 1:
+        plan[-1] = b"\x00"
+    return plan
 
 
 def _buffer(pattern, length, rng):
@@ -678,9 +681,25 @@ def _buffer(pattern, length, rng):
     return (pattern * (length // len(pattern) + 1))[:length]
 
 
-def wipe(path, passes=1, verify=True, size=None, progress=None, cancel=None):
-    """Overwrite every byte `passes` times, then read back and check the final pass.
-    The caller is responsible for confirmation and for taking the disk offline."""
+def _drop_cache(fd):
+    """Make the next read come from the disk, not the OS cache (Linux block devices/files).
+    Windows physical-drive handles and macOS /dev/rdisk are uncached already."""
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    if hasattr(os, "posix_fadvise"):
+        try:
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        except OSError:
+            pass
+
+
+def wipe(path, passes=1, verify=True, size=None, progress=None, cancel=None,
+         verify_each=False, final_zero=False):
+    """Overwrite every byte `passes` times and read back to verify (the final pass, or every
+    pass with verify_each). The caller handles confirmation and taking the disk offline.
+    Returns a per-pass log for the wipe report."""
     if not 1 <= passes <= 35:
         raise ValueError("passes must be 1-35")
     cancel = cancel or threading.Event()
@@ -689,56 +708,73 @@ def wipe(path, passes=1, verify=True, size=None, progress=None, cancel=None):
         total = s.size
     if total <= 0:
         raise ValueError("Target size is 0.")
-    plan = pass_plan(passes)
+    plan = pass_plan(passes, final_zero)
     seed = int.from_bytes(os.urandom(8), "little")
-    steps = len(plan) + (1 if verify else 0)
-    fd = os.open(path, os.O_WRONLY | getattr(os, "O_BINARY", 0))
+    verify_set = set(range(1, len(plan) + 1)) if verify_each else ({len(plan)} if verify else set())
+    steps = len(plan) + len(verify_set)
+    done_steps = 0
     rate = Rate()
-    try:
-        for n, pat in enumerate(plan, 1):
-            rng = random.Random(seed + n)
-            fixed = None if pat == "random" else _buffer(pat, CHUNK, None)
+    log = []
+    started = time.time()
+
+    def expected(pat, rng, ln, fixed):
+        return fixed[:ln] if fixed is not None else rng.randbytes(ln)
+
+    for n, pat in enumerate(plan, 1):
+        entry = {"pass": n, "pattern": pattern_name(pat), "bytes": total}
+        t0 = time.time()
+        fixed = None if pat == "random" else _buffer(pat, CHUNK, None)
+        rng = random.Random(seed + n)
+        fd = os.open(path, os.O_WRONLY | getattr(os, "O_BINARY", 0))
+        try:
             os.lseek(fd, 0, os.SEEK_SET)
             off = 0
             while off < total:
                 if cancel.is_set():
                     raise Cancelled()
                 ln = min(CHUNK, total - off)
-                buf = fixed[:ln] if fixed else rng.randbytes(ln)
+                buf = expected(pat, rng, ln, fixed)
                 w = 0
                 while w < ln:
                     w += os.write(fd, buf[w:])
                 off += ln
-                overall = ((n - 1) * total + off) / (steps * total)
+                overall = (done_steps * total + off) / (steps * total)
                 speed, left = rate.eta(overall, 1.0)
-                progress({"phase": "wipe", "pass": n, "passes": len(plan),
-                          "pattern": pattern_name(pat), "done": off, "total": total,
-                          "pct": overall * 100, "eta": left})
-            try:
-                os.fsync(fd)
-            except OSError:
-                pass
-    finally:
-        os.close(fd)
+                progress({"phase": "wipe", "pass": n, "passes": len(plan), "pattern": entry["pattern"],
+                          "done": off, "total": total, "pct": overall * 100, "eta": left, "log": log})
+            _drop_cache(fd)
+        finally:
+            os.close(fd)
+        done_steps += 1
+        entry["write_seconds"] = round(time.time() - t0, 1)
 
-    bad = 0
-    if verify:
-        last = plan[-1]
-        rng = random.Random(seed + len(plan))
-        fixed = None if last == "random" else _buffer(last, CHUNK, None)
-        with Source(path, total) as src:
-            off = 0
-            while off < total:
-                if cancel.is_set():
-                    raise Cancelled()
-                ln = min(CHUNK, total - off)
-                expect = fixed[:ln] if fixed else rng.randbytes(ln)
-                if src.read_at(off, ln) != expect:
-                    bad += 1
-                off += ln
-                overall = (len(plan) * total + off) / (steps * total)
-                speed, left = rate.eta(overall, 1.0)
-                progress({"phase": "verify", "pass": len(plan), "passes": len(plan),
-                          "done": off, "total": total, "pct": overall * 100, "eta": left})
-    return {"size": total, "passes": len(plan), "verified": verify, "bad_regions": bad,
-            "ok": bad == 0}
+        if n in verify_set:
+            t1 = time.time()
+            rng = random.Random(seed + n)
+            bad = 0
+            with Source(path, total) as src:
+                _drop_cache(src.fd)
+                off = 0
+                while off < total:
+                    if cancel.is_set():
+                        raise Cancelled()
+                    ln = min(CHUNK, total - off)
+                    if src.read_at(off, ln) != expected(pat, rng, ln, fixed):
+                        bad += 1
+                    off += ln
+                    overall = (done_steps * total + off) / (steps * total)
+                    speed, left = rate.eta(overall, 1.0)
+                    progress({"phase": "verify", "pass": n, "passes": len(plan), "pattern": entry["pattern"],
+                              "done": off, "total": total, "pct": overall * 100, "eta": left, "log": log})
+            done_steps += 1
+            entry["verified"] = True
+            entry["bad_regions"] = bad
+            entry["verify_seconds"] = round(time.time() - t1, 1)
+        else:
+            entry["verified"] = False
+        log.append(entry)
+
+    bad_total = sum(e.get("bad_regions", 0) for e in log)
+    return {"size": total, "passes": len(plan), "verified": bool(verify_set), "verify_each": verify_each,
+            "bad_regions": bad_total, "ok": bad_total == 0, "log": log,
+            "final_pattern": log[-1]["pattern"], "started": started, "finished": time.time()}

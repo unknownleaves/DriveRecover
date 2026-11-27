@@ -7,6 +7,24 @@ Recover deleted files, image failing drives, and securely wipe drives on Windows
 - **Create image:** copies a failing drive to one file, skipping unreadable sectors, so you can recover from the copy.
 - **Secure wipe:** 1–35 passes, then reads the last pass back to verify it. It refuses to wipe the drive your computer is running from, and you have to type a phrase like `WIPE DISK 1` to confirm.
 
+## Proving a wipe (the "can anyone recover it?" test)
+
+1. Copy a few files (each over 4 KB) onto the hard drive you'll wipe. Then safely eject it and plug it back in, so the files are definitely written to the disk.
+2. Open **Secure wipe** and select the drive. The **Drive check** reads the model, serial number and SMART data, and looks for:
+   - retired (reallocated) sectors
+   - a Host Protected Area (HPA)
+
+   These are the only places an overwrite can't reach. If the check finds none, every sector is covered.
+3. Under **Proof files**, add the files. DriveRecover fingerprints each one (SHA-256) and finds exactly where it sits on the disk, confirming that by reading the raw sectors back.
+4. Choose your passes (for example 10) and tick **Verify every pass**. Type the confirmation phrase and wipe.
+5. When it finishes, DriveRecover saves a **wipe report** to `Documents\DriveRecover Reports`. The report shows:
+   - the drive's identity
+   - the checks
+   - every pass and its verification
+   - the bytes at each proof file's location before the wipe (the file's data) and after (zeros)
+
+   Hand over the drive and the report. Anyone can try any recovery tool on it.
+
 ## What's possible and what isn't
 
 | Situation | Recoverable? |

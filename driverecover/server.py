@@ -14,9 +14,11 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 
-from . import core, disks
+import time as _time
 
-VERSION = "1.0.1"
+from . import core, disks, drivecheck, evidence, report
+
+VERSION = "1.1.0"
 
 
 def _ui_dir():
@@ -57,6 +59,8 @@ class App:
         self.job = None
         self.extra_sources = []  # disk images opened by the user
         self.last_ping = time.time()
+        self.checks = {}      # source id -> drive check result
+        self.evidence = {}    # source id -> list of proof-file records
         self.pinged = False
         self._disks = []
         self.disk_error = None
@@ -170,6 +174,30 @@ class App:
         return self.start("image", {"source": d["id"], "name": d["name"], "dest": dest},
                           lambda job, p, f: core.make_image(d["path"], dest, d["size"] or None, progress=p, cancel=job.cancel))
 
+    def drive_check(self, sid, fresh=False):
+        d = self.find(sid)
+        if fresh or sid not in self.checks:
+            self.checks[sid] = drivecheck.check(d)
+        return self.checks[sid]
+
+    def add_evidence(self, sid, path):
+        d = self.find(sid)
+        if d.get("image") and not d.get("demo"):
+            raise ValueError("Proof files work with real drives, not disk image files.")
+        if d.get("demo"):
+            raise ValueError("Proof files need a real drive (demo drives are image files).")
+        lst = self.evidence.setdefault(sid, [])
+        if any(e["path"] == path for e in lst):
+            raise ValueError("That file is already in the list.")
+        if len(lst) >= 10:
+            raise ValueError("Up to 10 proof files.")
+        try:
+            rec = evidence.locate(path, d)
+        except evidence.EvidenceError as e:
+            raise ValueError(str(e))
+        lst.append(rec)
+        return lst
+
     def do_wipe(self, body):
         d = self.find(body["source"])
         passes = int(body.get("passes", 1))
@@ -181,20 +209,53 @@ class App:
             raise ValueError("This is the drive your computer is running from. To wipe it, boot from "
                              "a USB stick instead.")
         verify = bool(body.get("verify", True))
+        verify_each = bool(body.get("verify_each", False))
+        final_zero = bool(body.get("final_zero", True))
+        remove_hpa = bool(body.get("remove_hpa", False))
+        report_dir = (body.get("report_dir") or "").strip() or default_report_dir()
+        ev_before = list(self.evidence.get(d["id"], []))
+        real = not d.get("image") and not self.demo
 
         def run(job, p, f):
-            if not d.get("image") and not self.demo:
+            check = self.drive_check(d["id"])
+            size = d["size"] or None
+            hpa_removed = False
+            if real:
                 p({"phase": "prepare", "pct": 0})
+                if remove_hpa and disks.SYSTEM == "linux" and (check.get("hpa") or {}).get("present"):
+                    size = drivecheck.remove_hpa_linux(d, check["hpa"]["native_sectors"])
+                    hpa_removed = True
                 disks.prepare_for_wipe(d)
             try:
-                return core.wipe(d["path"], passes, verify, d["size"] or None, progress=p, cancel=job.cancel)
+                res = core.wipe(d["path"], passes, verify, size, progress=p, cancel=job.cancel,
+                                verify_each=verify_each, final_zero=final_zero)
+                ev_after = evidence.after(ev_before, d["path"], res["size"]) if ev_before else []
+                res["evidence"] = [dict(b, **a) for b, a in zip(ev_before, ev_after)]
+                res["check"] = check
+                res["hpa_removed"] = hpa_removed
+                try:
+                    res["report"] = report.write(report_dir, d, check, res, ev_before, ev_after, VERSION, hpa_removed)
+                except Exception as e:
+                    res["report_error"] = str(e)
+                return res
             finally:
-                if not d.get("image") and not self.demo:
+                if real:
                     try:
                         disks.finish_after_wipe(d)
                     except Exception:
                         pass
-        return self.start("wipe", {"source": d["id"], "name": d["name"], "passes": passes}, run)
+                self.evidence.pop(d["id"], None)
+                self.checks.pop(d["id"], None)
+        return self.start("wipe", {"source": d["id"], "name": d["name"], "passes": passes,
+                                   "verify_each": verify_each, "final_zero": final_zero}, run)
+
+
+def default_report_dir():
+    home = os.path.expanduser("~")
+    cands = [os.path.join(os.environ[k], "Documents") for k in ("OneDrive", "OneDriveConsumer") if os.environ.get(k)]
+    cands.append(os.path.join(home, "Documents"))
+    docs = next((c for c in cands if os.path.isdir(c)), home)
+    return os.path.join(docs, "DriveRecover Reports")
 
 
 # --------------------------------------------------------------------- HTTP
@@ -283,6 +344,21 @@ def make_handler(app, port_ref):
                     if ok:
                         threading.Timer(1.5, lambda: os._exit(0)).start()
                     return self._send(200, {"ok": ok})
+                if path == "/api/drive-check":
+                    return self._send(200, app.drive_check(body["source"], bool(body.get("fresh"))))
+                if path == "/api/evidence":
+                    sid = body["source"]
+                    if body.get("add"):
+                        lst = app.add_evidence(sid, body["add"])
+                    elif body.get("remove"):
+                        lst = [e for e in app.evidence.get(sid, []) if e["path"] != body["remove"]]
+                        app.evidence[sid] = lst
+                    else:
+                        lst = app.evidence.get(sid, [])
+                    return self._send(200, {"files": lst})
+                if path == "/api/open-file":
+                    disks.open_folder(body["path"])
+                    return self._send(200, {"ok": True})
                 if path == "/api/secure-erase-help":
                     return self._send(200, {"text": disks.secure_erase_help(app.find(body["source"]))})
                 actions = {"/api/analyze": app.do_analyze, "/api/carve": app.do_carve,

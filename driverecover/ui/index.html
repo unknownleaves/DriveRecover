@@ -138,7 +138,7 @@ label.check input{width:18px;height:18px;margin:1px 0 0;accent-color:#F87171}
 const TOKEN = new URLSearchParams(location.hash.slice(1)).get("t") || "";
 const S = {sources: [], sel: null, page: "recover", job: null, files: [], analyses: {}, admin: true,
            system: "", demo: false, out: "", dest: "", types: {Photos:1, Documents:1, Videos:1, Audio:1, Other:1},
-           passes: 1, custom: 7, verify: true, confirm: "", ssdAck: false, showCarve: false, eraseHelp: {}};
+           passes: 1, custom: 10, verify: true, verifyEach: false, finalZero: true, removeHpa: true, checks: {}, proof: {}, confirm: "", ssdAck: false, showCarve: false, eraseHelp: {}};
 const COLORS = {data: "#2DD4BF", random: "#8B5CF6", zero: "#2A313B", wiped: "#FCD34D"};
 const GROUPS = {Photos: ["jpg","png","gif","bmp","webp","heic"], Documents: ["pdf","docx","xlsx","pptx","doc","xls","ppt","epub","msg"],
                 Videos: ["mp4","mov","avi"], Audio: ["mp3","wav","m4a"], Other: ["zip","jar","sqlite","ole"]};
@@ -335,22 +335,63 @@ function pageImage(d){
 }
 
 // ------------------------------------------------------------------- wipe
+function planFor(n){
+  const plan = Array.from({length: n}, (_, i) => PAT[i % PAT.length]);
+  if (S.finalZero && n > 1) plan[n - 1] = "0x00";
+  return plan;
+}
+function checkCard(d){
+  const c = S.checks[d.id];
+  if (!c) return `<section class="card" aria-label="Drive check"><h2>Drive check</h2><p class="muted" style="margin:8px 0 0">Checking for sectors software can't reach…</p></section>`;
+  const yes = (t) => `<span class="pill ok">${t}</span>`, no = (t) => `<span class="pill" style="background:#2A1617;color:#FCA5A5">${t}</span>`, unk = (t) => `<span class="pill part">${t}</span>`;
+  const sm = c.smart, h = c.hpa;
+  const smTxt = sm ? (((sm.reallocated || 0) + (sm.pending || 0)) ? no(`${sm.reallocated || 0} retired · ${sm.pending || 0} pending`) : yes("none")) : unk("not checked");
+  const hTxt = h ? (h.present ? no(`${(h.native_sectors - h.user_sectors).toLocaleString()} hidden sectors`) : yes("none")) : unk("not checked");
+  let html = `<section class="card" aria-label="Drive check" style="display:flex;flex-direction:column;gap:10px">
+    <div class="row between"><h2>Drive check</h2><button class="chip" id="recheck">Check again</button></div>
+    <table style="font-size:13px"><tbody>
+      <tr><td class="muted" style="width:46%">Model · serial</td><td>${esc(c.model || d.name)}${c.serial ? ' · <span class="mono">' + esc(c.serial) + '</span>' : ""}</td></tr>
+      <tr><td class="muted">Retired / pending sectors (SMART)</td><td>${smTxt} ${!sm && c.smart_note ? '<span class="muted" style="font-size:12px">' + esc(c.smart_note) + '</span>' : ""}</td></tr>
+      <tr><td class="muted">Hidden area (HPA)</td><td>${hTxt} ${!h && c.hpa_note ? '<span class="muted" style="font-size:12px">' + esc(c.hpa_note) + '</span>' : ""}</td></tr>
+    </tbody></table>`;
+  if (c.all_reachable) html += `<div class="note good" style="padding:10px 12px">${icon("check", "#5EEAD4", 18)}<div>Every sector on this drive is reachable — the wipe will cover all of it.</div></div>`;
+  else if (c.issues && c.issues.length) html += `<div class="note bad" style="padding:10px 12px;font-size:13px">${icon("warn", "#FCA5A5", 18)}<div>${c.issues.map(esc).join("<br>")}${h && h.present && S.system === "linux" ? "" : "<br>For these areas, use the drive's built-in Secure Erase, or destroy the drive."}</div></div>`;
+  if (h && h.present && S.system === "linux") html += `<label class="check"><input type="checkbox" id="rmhpa" ${S.removeHpa ? "checked" : ""}> Unlock the hidden area and wipe it too</label>`;
+  return html + `</section>`;
+}
+function proofCard(d){
+  const ev = S.proof[d.id] || [];
+  const rows = ev.map(e => `<tr><td><strong>${esc(e.name)}</strong><div class="muted" style="font-size:12px">${human(e.size)} · SHA-256 <span class="mono">${esc(e.sha256.slice(0, 16))}…</span></div></td>
+    <td class="mono" style="font-size:12px">offset ${e.extents[0].disk_offset.toLocaleString()}<div class="muted">${esc(e.before_text.slice(0, 16))}</div></td>
+    <td><button class="chip" data-rm="${esc(e.path)}" aria-label="Remove ${esc(e.name)}">Remove</button></td></tr>`).join("");
+  return `<section class="card" aria-label="Proof files" style="display:flex;flex-direction:column;gap:10px">
+    <div class="row between"><h2>Proof files <span class="muted" style="font-weight:400">(optional)</span></h2><button class="btn" id="addproof" style="height:36px" ${d.image ? "disabled" : ""}>Add file…</button></div>
+    <p class="muted" style="margin:0;font-size:13px">Pick files stored on this drive. DriveRecover fingerprints each one and confirms exactly which sectors hold it, then shows those sectors after the wipe — in the report.</p>
+    ${ev.length ? `<table style="font-size:13px"><tbody>${rows}</tbody></table>` : ""}
+  </section>`;
+}
 function pageWipe(d){
   const j = S.job && S.job.kind === "wipe" && S.job.meta.source === d.id ? S.job : null;
-  let html = `<div><h1>Secure wipe</h1><p class="muted" style="margin:8px 0 0;max-width:720px">Overwrites every sector, then reads the last pass back to verify. Afterwards nothing on the drive can be recovered — by this app or any other.</p></div>`;
+  let html = `<div><h1>Secure wipe</h1><p class="muted" style="margin:8px 0 0;max-width:720px">Overwrites every sector and reads it back to verify. Afterwards nothing on the drive can be recovered — by this app or any other.</p></div>`;
   if (j && j.state === "running"){
     const p = j.progress || {};
-    const steps = PAT.slice(0, 0);
-    const plan = Array.from({length: j.meta.passes}, (_, i) => PAT[i % PAT.length]);
+    const plan = planFor(j.meta.passes);
+    const cur = p.pass || 1;
     html += `<div class="card"><div class="row" style="gap:14px">${kindIcon(d)}<div><div style="font-weight:600">${esc(d.name)}</div><div class="mono muted" style="font-size:12px">${esc(label(d))}</div></div></div></div>`;
-    html += progressBlock(j, p.phase === "verify" ? "Verifying" : p.phase === "prepare" ? "Taking drive offline" : `Pass ${p.pass || 1} of ${j.meta.passes}`);
-    html += `<ol class="steps">${plan.map((s, i) => `<li class="${(p.pass || 1) - 1 > i || p.phase === "verify" ? "done" : (p.pass || 1) - 1 === i && p.phase === "wipe" ? "on" : ""}">pass ${i + 1} · ${s}</li>`).join("")}<li class="v ${p.phase === "verify" ? "on" : ""}">verify</li></ol>`;
-    html += `<div class="note warn">${icon("warn", "#FCD34D", 20)}<div>Stopping now leaves the drive partly wiped. Keep the computer awake until this finishes.</div></div>`;
+    html += progressBlock(j, p.phase === "verify" ? `Verifying pass ${cur} of ${j.meta.passes}` : p.phase === "prepare" ? "Taking drive offline" : `Pass ${cur} of ${j.meta.passes}`);
+    html += `<ol class="steps">${plan.map((s, i) => { const n = i + 1; const cls = n < cur || (n === cur && p.phase === "verify" && !j.meta.verify_each) ? "done" : n === cur ? "on" : ""; return `<li class="${cls}">pass ${n} · ${s}${j.meta.verify_each ? " ✓" : ""}</li>`; }).join("")}${j.meta.verify_each ? "" : `<li class="v ${p.phase === "verify" ? "on" : ""}">verify</li>`}</ol>`;
+    html += `<div class="note warn">${icon("warn", "#FCD34D", 20)}<div>Stopping now leaves the drive partly wiped. Keep the computer awake and plugged in until this finishes.</div></div>`;
     return html;
   }
   if (j && (j.state === "done" || j.state === "error" || j.state === "cancelled")){
-    if (j.state === "done" && j.result.ok) html += `<div class="note good">${icon("check", "#5EEAD4", 22)}<div><strong>Wipe complete and verified.</strong> <span style="color:#B6C2CF">${j.result.passes} pass${j.result.passes > 1 ? "es" : ""} over ${human(j.result.size)}${j.result.verified ? ", every byte checked" : ""}. ${S.system === "windows" && !d.image ? "To use the drive again, open Disk Management and initialize it." : ""}</span></div></div>`;
-    else if (j.state === "done") html += `<div class="note bad">${icon("x", "#FCA5A5", 22)}<div><strong>Verification failed in ${j.result.bad_regions} region(s).</strong> The drive may have bad sectors or be redirecting writes. Don't trust this wipe — use the drive's own Secure Erase, or physically destroy it.</div></div>`;
+    const r = j.result || {};
+    if (j.state === "done" && r.ok){
+      html += `<div class="note good">${icon("check", "#5EEAD4", 22)}<div><strong>Wipe complete and verified.</strong> <span style="color:#B6C2CF">${r.passes} pass${r.passes > 1 ? "es" : ""} over ${human(r.size)}, ${r.verify_each ? "every pass" : "the final pass"} read back with 0 mismatches. ${S.system === "windows" && !d.image ? "To use the drive again, initialize it in Disk Management." : ""}</span></div></div>`;
+      if (r.evidence && r.evidence.length) html += `<section class="card" aria-label="Proof files after wipe"><h2>Proof files after the wipe</h2><table style="font-size:13px;margin-top:8px"><tbody>${r.evidence.map(e => `<tr><td><strong>${esc(e.name)}</strong></td><td class="mono" style="font-size:12px">before: ${esc(e.before_preview.slice(0, 23))}<br>after:&nbsp; ${esc(e.after_preview.slice(0, 23))}</td><td>${e.all_zero && !e.original_found ? '<span class="pill ok">all zeros</span>' : e.original_found ? '<span class="pill" style="background:#2A1617;color:#FCA5A5">still present</span>' : '<span class="pill part">overwritten</span>'}</td></tr>`).join("")}</tbody></table></section>`;
+      if (r.report) html += `<div class="row"><button class="btn primary" id="openreport">Open wipe report</button><button class="btn" id="openreports">Open reports folder</button><span class="muted mono" style="font-size:12px">${esc(r.report)}</span></div>`;
+      else if (r.report_error) html += `<div class="note warn">${icon("warn", "#FCD34D", 20)}<div>The report couldn't be saved: ${esc(r.report_error)}</div></div>`;
+    }
+    else if (j.state === "done") html += `<div class="note bad">${icon("x", "#FCA5A5", 22)}<div><strong>Verification failed in ${r.bad_regions} region(s).</strong> The drive may have bad sectors or be redirecting writes. Don't trust this wipe — use the drive's own Secure Erase, or physically destroy it.</div></div>${r.report ? '<div class="row"><button class="btn" id="openreport">Open wipe report</button></div>' : ""}`;
     else if (j.state === "cancelled") html += `<div class="note warn">${icon("warn", "#FCD34D", 22)}<div><strong>Wipe stopped.</strong> The drive is only partly wiped. Run the wipe again to finish.</div></div>`;
     else html += `<div class="note bad">${icon("x", "#FCA5A5", 22)}<div><strong>Wipe failed.</strong> ${esc(j.error)}</div></div>`;
   }
@@ -361,16 +402,20 @@ function pageWipe(d){
     html += `<div class="note bad">${icon("x", "#FCA5A5", 22)}<div><strong>This is the drive your computer is running from.</strong> It can't be wiped while Windows (or your OS) is using it. Boot from a USB stick, or use Windows' "Reset this PC → Remove everything → Clean the drive".</div></div></div>${sideNotes(d)}</div>`;
     return html;
   }
+  html += checkCard(d) + proofCard(d);
   const n = S.passes === "c" ? Math.max(1, Math.min(35, S.custom | 0)) : S.passes;
-  const plan = Array.from({length: n}, (_, i) => PAT[i % PAT.length]);
-  const hrs = d.size / (150 * 1048576) * (n + (S.verify ? 1 : 0)) / 3600;
+  const plan = planFor(n);
+  const reads = S.verifyEach ? n : (S.verify ? 1 : 0);
+  const hrs = d.size / (150 * 1048576) * (n + reads) / 3600;
   const opt = (v, big, sm) => `<button class="opt" data-p="${v}" aria-pressed="${S.passes === v}"><span class="big">${big}</span><span class="sm">${sm}</span></button>`;
   html += `<section class="card" aria-label="Passes" style="display:flex;flex-direction:column;gap:14px"><h2>Number of passes</h2>
-    <div class="opts">${opt(1, "1 pass", "Recommended for HDDs · NIST 800-88")}${opt(3, "3 passes", "0x00 · 0xFF · random")}${opt(5, "5 passes", "Adds 0x55 · 0xAA")}
+    <div class="opts">${opt(1, "1 pass", "Enough for any HDD · NIST 800-88")}${opt(3, "3 passes", "0x00 · 0xFF · random")}${opt(10, "10 passes", "Cycles all patterns")}
     ${opt("c", "Custom", `<label>Passes <input type="number" id="custom" min="1" max="35" value="${S.custom}" style="width:56px;background:#0E1116;border:1px solid #3A4452;border-radius:6px;padding:2px 6px"></label>`)}</div>
-    <ol class="steps">${plan.map((s, i) => `<li>pass ${i + 1} · ${s}</li>`).join("")}${S.verify ? '<li class="v">verify</li>' : ""}</ol>
-    <label class="check"><input type="checkbox" id="verify" ${S.verify ? "checked" : ""}> Verify by reading the last pass back (recommended)</label>
-    <p style="margin:0;font-size:13px" class="muted">Estimated time: <strong style="color:#E6EDF3">≈ ${hrs < 1 ? Math.max(1, Math.round(hrs * 60)) + " min" : hrs.toFixed(1) + " h"}</strong> at ~150 MB/s</p></section>`;
+    <ol class="steps">${plan.map((s, i) => `<li>pass ${i + 1} · ${s}${S.verifyEach ? " ✓" : ""}</li>`).join("")}${!S.verifyEach && S.verify ? '<li class="v">verify</li>' : ""}</ol>
+    <label class="check"><input type="checkbox" id="verifyeach" ${S.verifyEach ? "checked" : ""}> Verify every pass (reads the whole drive after each pass — doubles the time)</label>
+    ${S.verifyEach ? "" : `<label class="check"><input type="checkbox" id="verify" ${S.verify ? "checked" : ""}> Verify the final pass (recommended)</label>`}
+    <label class="check"><input type="checkbox" id="finalzero" ${S.finalZero ? "checked" : ""}> Finish with a pass of zeros (a clean, easy-to-show end state)</label>
+    <p style="margin:0;font-size:13px" class="muted">Estimated time: <strong style="color:#E6EDF3">≈ ${hrs < 1 ? Math.max(1, Math.round(hrs * 60)) + " min" : hrs.toFixed(1) + " h"}</strong> at ~150 MB/s. A wipe report is saved to Documents\\DriveRecover Reports.</p></section>`;
   const needAck = d.ssd && (!d.image || d.demo);
   const armed = S.confirm.trim() === d.confirm && (!needAck || S.ssdAck);
   html += `<section class="card" aria-label="Confirm" style="background:#1A1214;border-color:#5B2328;display:flex;flex-direction:column;gap:12px">
@@ -403,6 +448,11 @@ function render(){
     S.eraseHelp[d.id] = "…";
     api("/api/secure-erase-help", {source: d.id}).then(r => { S.eraseHelp[d.id] = r.text; render(); }).catch(() => {});
   }
+  if (S.page === "wipe" && !d.system && !S.checks[d.id] && !S.checking){
+    S.checking = true;
+    api("/api/drive-check", {source: d.id}).then(c => { S.checks[d.id] = c; }).catch(e => { S.checks[d.id] = {model: d.name, issues: [], unknown: ["drive check (" + e.message + ")"], notes: []}; }).finally(() => { S.checking = false; render(); });
+    api("/api/evidence", {source: d.id}).then(r => { S.proof[d.id] = r.files; render(); }).catch(() => {});
+  }
   m.innerHTML = `<div class="wrap">${S.page === "recover" ? pageRecover(d) : S.page === "image" ? pageImage(d) : pageWipe(d)}</div>`;
   bind();
   if (keep){ const el = document.getElementById(keep); if (el){ el.focus(); try { if (caret != null) el.setSelectionRange(caret, caret); } catch(e){} } }
@@ -433,11 +483,25 @@ function bind(){
   document.querySelectorAll(".opt[data-p]").forEach(b => b.onclick = (e) => { if (e.target.id === "custom") return; S.passes = b.dataset.p === "c" ? "c" : +b.dataset.p; render(); });
   on("custom", e => { S.custom = Math.max(1, Math.min(35, +e.target.value || 1)); S.passes = "c"; render(); }, "change");
   on("verify", e => { S.verify = e.target.checked; render(); }, "change");
+  on("verifyeach", e => { S.verifyEach = e.target.checked; render(); }, "change");
+  on("finalzero", e => { S.finalZero = e.target.checked; render(); }, "change");
+  on("rmhpa", e => { S.removeHpa = e.target.checked; render(); }, "change");
+  on("recheck", () => act(async () => { S.checks[S.sel] = null; S.checks[S.sel] = await api("/api/drive-check", {source: S.sel, fresh: true}); render(); }));
+  on("addproof", () => act(async () => {
+    let p = (await api("/api/pick", {kind: "anyfile"})).path;
+    if (!p) p = prompt("Full path of a file stored on this drive:") || "";
+    if (!p) return;
+    const r = await api("/api/evidence", {source: S.sel, add: p}); S.proof[S.sel] = r.files; render();
+  }));
+  document.querySelectorAll("[data-rm]").forEach(b => b.onclick = () => act(async () => { const r = await api("/api/evidence", {source: S.sel, remove: b.dataset.rm}); S.proof[S.sel] = r.files; render(); }));
+  on("openreport", () => act(() => api("/api/open-file", {path: S.job.result.report})));
+  on("openreports", () => act(() => api("/api/open-folder", {path: S.job.result.report.replace(/[\\/][^\\/]*$/, "")})));
   on("ssdack", e => { S.ssdAck = e.target.checked; render(); }, "change");
   on("confirm", e => { S.confirm = e.target.value; const d = cur(); const b = $("#gowipe"); if (b) b.disabled = !(S.confirm.trim() === d.confirm && (!(d.ssd && (!d.image || d.demo)) || S.ssdAck)); }, "input");
   on("gowipe", () => act(async () => {
     const d = cur(); const n = S.passes === "c" ? S.custom : S.passes;
-    S.job = await api("/api/wipe", {source: d.id, passes: n, verify: S.verify, confirm: S.confirm}); S.confirm = ""; render(); poll();
+    S.job = await api("/api/wipe", {source: d.id, passes: n, verify: S.verify || S.verifyEach, verify_each: S.verifyEach,
+      final_zero: S.finalZero, remove_hpa: S.removeHpa, confirm: S.confirm}); S.confirm = ""; render(); poll();
   }));
 }
 
@@ -454,7 +518,7 @@ async function poll(){
       if (j.kind === "analyze" && j.state === "done") S.analyses[j.meta.source] = j.result;
       render();
     }
-    if (S.job && S.job.kind === "wipe" && S.job.state !== "running"){ delete S.analyses[S.job.meta.source]; refresh(true); }
+    if (S.job && S.job.kind === "wipe" && S.job.state !== "running"){ const sid = S.job.meta.source; delete S.analyses[sid]; delete S.checks[sid]; S.proof[sid] = []; refresh(true); }
   } catch (e) { toast(e.message); } finally { polling = false; }
 }
 

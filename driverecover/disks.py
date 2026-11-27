@@ -136,7 +136,10 @@ def _list_linux():
     sys_mounts = {"/", "/boot", "/boot/efi", "/usr", "/var", "[SWAP]"}
     out = []
     for d in data.get("blockdevices", []):
-        if d.get("type") != "disk" or str(d.get("name", "")).startswith(("loop", "zram", "ram")):
+        name = str(d.get("name", ""))
+        if name.startswith("loop") and os.environ.get("DRIVERECOVER_INCLUDE_LOOP") == "1" and d.get("type") == "loop":
+            pass  # testing aid: treat loop devices as disks
+        elif d.get("type") != "disk" or name.startswith(("loop", "zram", "ram")):
             continue
         mounts = []
 
@@ -273,22 +276,25 @@ def pick(kind, initial=""):
                      "$f.Description='Choose where to save recovered files';$f.ShowNewFolderButton=$true;"
                      "if($f.ShowDialog((New-Object System.Windows.Forms.Form -Property @{TopMost=$true}))-eq'OK'){$f.SelectedPath}")
             else:
-                cls = "OpenFileDialog" if kind == "open" else "SaveFileDialog"
+                cls = "SaveFileDialog" if kind == "save" else "OpenFileDialog"
+                filt = ("All files (*.*)|*.*" if kind == "anyfile" else
+                        "Disk images (*.img;*.dd;*.raw;*.bin;*.iso)|*.img;*.dd;*.raw;*.bin;*.iso|All files (*.*)|*.*")
                 s = (f"Add-Type -AssemblyName System.Windows.Forms;$f=New-Object System.Windows.Forms.{cls};"
-                     "$f.Filter='Disk images (*.img;*.dd;*.raw;*.bin;*.iso)|*.img;*.dd;*.raw;*.bin;*.iso|All files (*.*)|*.*';"
+                     f"$f.Filter='{filt}';"
                      + ("$f.FileName='drive.img';" if kind == "save" else "") +
                      "if($f.ShowDialog((New-Object System.Windows.Forms.Form -Property @{TopMost=$true}))-eq'OK'){$f.FileName}")
             return _ps("[Console]::OutputEncoding=[Text.Encoding]::UTF8;" + s, timeout=3600).stdout.strip()
         if SYSTEM == "mac":
             s = {"folder": 'POSIX path of (choose folder with prompt "Choose where to save recovered files")',
                  "open": 'POSIX path of (choose file with prompt "Choose a disk image")',
+                 "anyfile": 'POSIX path of (choose file with prompt "Choose a proof file on the drive to wipe")',
                  "save": 'POSIX path of (choose file name with prompt "Save drive image as" default name "drive.img")'}[kind]
             return _run(["osascript", "-e", s], timeout=3600).stdout.strip()
         if shutil.which("zenity"):
-            a = {"folder": ["--directory"], "open": [], "save": ["--save", "--filename=drive.img"]}[kind]
+            a = {"folder": ["--directory"], "open": [], "anyfile": [], "save": ["--save", "--filename=drive.img"]}[kind]
             return _run(["zenity", "--file-selection"] + a, timeout=3600).stdout.strip()
         if shutil.which("kdialog"):
-            a = {"folder": ["--getexistingdirectory"], "open": ["--getopenfilename"],
+            a = {"folder": ["--getexistingdirectory"], "open": ["--getopenfilename"], "anyfile": ["--getopenfilename"],
                  "save": ["--getsavefilename", "drive.img"]}[kind]
             return _run(["kdialog"] + a, timeout=3600).stdout.strip()
     except Exception:
