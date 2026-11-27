@@ -16,7 +16,7 @@ from importlib import resources
 
 from . import core, disks
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 
 
 def _ui_dir():
