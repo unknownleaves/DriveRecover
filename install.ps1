@@ -62,19 +62,20 @@ function Install-DriveRecover {
         return
     }
 
-    # ------------------------------------------------------------------ python
-    function Find-Python {
+    # ------------------------------------------------------------------ python 3.12
+    # The app window uses pywebview + pythonnet, which install cleanly on Python 3.12.
+    function Find-Python312 {
         $ErrorActionPreference = 'Continue'   # native stderr must not abort the search (PS 5.1)
         $candidates = @()
-        foreach ($cmd in 'py', 'python', 'python3') {
-            $c = Get-Command $cmd -ErrorAction SilentlyContinue
-            if ($c) { $candidates += , @($c.Source, $(if ($cmd -eq 'py') { '-3' } else { $null })) }
+        $py = Get-Command py -ErrorAction SilentlyContinue
+        if ($py) { $candidates += , @($py.Source, '-3.12') }
+        foreach ($root in "$env:LOCALAPPDATA\Programs\Python", "$env:ProgramFiles", "${env:ProgramFiles(x86)}") {
+            $p = Join-Path $root 'Python312\python.exe'
+            if (Test-Path $p) { $candidates += , @($p, $null) }
         }
-        foreach ($v in '313', '312', '311', '310', '39') {
-            foreach ($root in "$env:LOCALAPPDATA\Programs\Python", "$env:ProgramFiles", "${env:ProgramFiles(x86)}") {
-                $p = Join-Path $root "Python$v\python.exe"
-                if (Test-Path $p) { $candidates += , @($p, $null) }
-            }
+        foreach ($cmd in 'python', 'python3') {
+            $c = Get-Command $cmd -ErrorAction SilentlyContinue
+            if ($c) { $candidates += , @($c.Source, $null) }
         }
         foreach ($cand in $candidates) {
             $exe, $flag = $cand
@@ -82,26 +83,41 @@ function Install-DriveRecover {
             try {
                 $pyArgs = @(); if ($flag) { $pyArgs += $flag }
                 $out = & $exe @pyArgs -c "import sys; print(sys.version_info[0]*100+sys.version_info[1]); print(sys.executable)" 2>$null
-                if ($LASTEXITCODE -eq 0 -and $out.Count -ge 2 -and [int]$out[0] -ge 309) { return $out[1].Trim() }
+                if ($LASTEXITCODE -eq 0 -and $out.Count -ge 2 -and [int]$out[0] -eq 312) { return $out[1].Trim() }
             } catch { }
         }
         return $null
     }
 
-    Step 'Checking for Python 3.9+'
-    $Python = Find-Python
+    Step 'Checking for Python 3.12 (used only to build the app)'
+    $Python = Find-Python312
     if (-not $Python) {
         if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-            throw 'Python 3.9+ was not found and winget is unavailable. Install Python from https://www.python.org/downloads/ (tick "Add python.exe to PATH"), then run this again.'
+            throw 'Python 3.12 was not found and winget is unavailable. Install Python 3.12 from https://www.python.org/downloads/ (tick "Add python.exe to PATH"), then run this again.'
         }
-        Info 'Not found - installing Python 3.12 with winget (current user, no admin needed)...'
+        Info 'Installing Python 3.12 with winget (current user, no admin needed). Other Python versions you have are left alone...'
         winget install --exact --id Python.Python.3.12 --scope user --silent `
             --accept-package-agreements --accept-source-agreements | Out-Host
         $env:Path = [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + [Environment]::GetEnvironmentVariable('Path', 'Machine')
-        $Python = Find-Python
-        if (-not $Python) { throw 'Python was installed but could not be found. Close PowerShell, open a new window, and run the installer again.' }
+        $Python = Find-Python312
+        if (-not $Python) { throw 'Python 3.12 was installed but could not be found. Close PowerShell, open a new window, and run the installer again.' }
     }
     Info "Using $Python"
+
+    # ------------------------------------------------------------------ WebView2
+    Step 'Checking the Windows WebView2 component (draws the app window)'
+    $wv = @('HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
+            'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
+            'HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}') |
+          Where-Object { (Test-Path $_) -and ((Get-ItemProperty $_ -ErrorAction SilentlyContinue).pv -notin @($null, '', '0.0.0.0')) }
+    if (-not $wv) {
+        Info 'Not found - installing Microsoft Edge WebView2 Runtime...'
+        if (Get-Command winget -ErrorAction SilentlyContinue) {
+            winget install --exact --id Microsoft.EdgeWebView2Runtime --silent --accept-package-agreements --accept-source-agreements | Out-Host
+        } else {
+            Info 'winget unavailable: install it from https://go.microsoft.com/fwlink/p/?LinkId=2124703'
+        }
+    } else { Info 'Present' }
 
     # ------------------------------------------------------------------ source
     if (Test-Path $Work) { Remove-Item $Work -Recurse -Force }
@@ -125,36 +141,52 @@ function Install-DriveRecover {
     & $Python -m venv $Venv
     if ($LASTEXITCODE -ne 0) { throw 'Could not create a Python virtual environment.' }
     $VPy = Join-Path $Venv 'Scripts\python.exe'
-    & $VPy -m pip install --quiet --disable-pip-version-check --upgrade pip pyinstaller
-    if ($LASTEXITCODE -ne 0) { throw 'Could not install PyInstaller (check your internet connection).' }
     $ErrorActionPreference = 'Continue'
-    & $VPy -m pip install --quiet --disable-pip-version-check pywebview 2>&1 | Out-Null
-    $pywebviewOk = ($LASTEXITCODE -eq 0)
+    & $VPy -m pip install --disable-pip-version-check --upgrade pip 2>&1 | Out-Null
+    & $VPy -m pip install --disable-pip-version-check pyinstaller pywebview 2>&1 | ForEach-Object { "$_" } | Select-String -Pattern 'error|Successfully' | Out-Host
+    $pipOk = ($LASTEXITCODE -eq 0)
     $ErrorActionPreference = 'Stop'
-    if (-not $pywebviewOk) { Info 'pywebview unavailable - the app will open in an Edge app window instead (works the same).' }
+    if (-not $pipOk) { throw 'Could not install PyInstaller and pywebview (check your internet connection).' }
 
-    Step 'Building DriveRecover.exe (takes a minute or two)'
+    Step 'Checking that the app window component loads'
+    $ErrorActionPreference = 'Continue'
+    $check = & $VPy -c "import webview, clr; from webview.platforms import winforms; print('window-ok')" 2>&1 | ForEach-Object { "$_" }
+    $ErrorActionPreference = 'Stop'
+    if (-not ($check -match 'window-ok')) {
+        throw "The window component (pywebview/pythonnet) failed to load: $($check | Select-Object -Last 3 | Out-String)"
+    }
+    Info 'OK'
+
+    Step 'Building DriveRecover (takes a minute or two)'
     $Dist = Join-Path $Work 'dist'
     Push-Location $Src
     try {
-        & $VPy -m PyInstaller --noconfirm --clean --onefile --windowed --uac-admin `
+        $ErrorActionPreference = 'Continue'
+        & $VPy -m PyInstaller --noconfirm --clean --onedir --windowed --uac-admin `
             --name $AppName --icon (Join-Path $Src 'assets\icon.ico') `
             --add-data "$(Join-Path $Src 'driverecover\ui');driverecover\ui" `
+            --collect-all webview --collect-all clr_loader --collect-all pythonnet --hidden-import clr `
             --distpath $Dist --workpath (Join-Path $Work 'build') --specpath $Work `
-            --log-level WARN (Join-Path $Src 'DriveRecover.py')
-        if ($LASTEXITCODE -ne 0) { throw 'PyInstaller build failed.' }
+            --log-level ERROR (Join-Path $Src 'DriveRecover.py') 2>&1 | ForEach-Object { "$_" } | Out-Host
+        $buildOk = ($LASTEXITCODE -eq 0)
+        $ErrorActionPreference = 'Stop'
+        if (-not $buildOk) { throw 'PyInstaller build failed (see the messages above).' }
     } finally { Pop-Location }
-    $Exe = Join-Path $Dist "$AppName.exe"
-    if (-not (Test-Path $Exe)) { throw 'Build finished but DriveRecover.exe was not created.' }
+    $AppDir = Join-Path $Dist $AppName
+    if (-not (Test-Path (Join-Path $AppDir "$AppName.exe"))) { throw 'Build finished but DriveRecover.exe was not created.' }
 
     # ------------------------------------------------------------------ install
     Step "Installing to $InstallDir"
     Get-Process -Name $AppName -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 500
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-    Copy-Item $Exe (Join-Path $InstallDir "$AppName.exe") -Force
+    $Target = Join-Path $InstallDir 'app'
+    if (Test-Path $Target) { Remove-Item $Target -Recurse -Force }
+    Remove-Item (Join-Path $InstallDir "$AppName.exe") -Force -ErrorAction SilentlyContinue   # old single-file build
+    Copy-Item $AppDir $Target -Recurse -Force
     Copy-Item (Join-Path $Src 'assets\icon.ico') (Join-Path $InstallDir 'icon.ico') -Force
     Copy-Item (Join-Path $Src 'README.md') (Join-Path $InstallDir 'README.md') -Force
-    $InstalledExe = Join-Path $InstallDir "$AppName.exe"
+    $InstalledExe = Join-Path $Target "$AppName.exe"
     $Icon = Join-Path $InstallDir 'icon.ico'
 
     # Uninstaller next to the app
@@ -185,7 +217,7 @@ Write-Host '$AppName has been removed.'
     $size = [int]((Get-ChildItem $InstallDir -Recurse | Measure-Object Length -Sum).Sum / 1KB)
     $props = @{
         DisplayName     = $AppName
-        DisplayVersion  = '1.2.0'
+        DisplayVersion  = '1.2.1'
         Publisher       = 'DriveRecover'
         DisplayIcon     = $Icon
         InstallLocation = $InstallDir
@@ -201,9 +233,13 @@ Write-Host '$AppName has been removed.'
 
     Write-Host ''
     Write-Host "DriveRecover is installed." -ForegroundColor Green
-    Write-Host "  Start it from the Start Menu or Desktop. Windows will ask for administrator rights - that's expected."
-    Write-Host "  To try it safely first: & '$InstalledExe' --demo"
+    Write-Host "  Start it from the Start Menu or Desktop. Windows asks for administrator rights - that's expected."
+    Write-Host "  Practice mode (no real disk is touched): & '$InstalledExe' --demo"
+    Write-Host "  If it doesn't open: Get-Content `"`$env:TEMP\DriveRecover.log`" -Tail 30"
     Write-Host "  Uninstall: Settings > Apps > Installed apps > DriveRecover"
+    Write-Host ''
+    Step 'Starting DriveRecover...'
+    try { Start-Process -FilePath $InstalledExe -WorkingDirectory $Target } catch { Info "Not started: $($_.Exception.Message)" }
 }
 
 try {

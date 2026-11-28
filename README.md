@@ -61,13 +61,16 @@ irm https://raw.githubusercontent.com/unknownleaves/driverecover/main/install.ps
 ```
 
 The script:
-- installs Python 3.12 if you don't have it
-- downloads and builds DriveRecover
+- installs Python 3.12 if you don't have it (only used to build the app; other Python versions are left alone)
+- makes sure the Windows WebView2 component is present (it draws the app's window; built into Windows 11)
+- downloads and builds DriveRecover as its own app (its own window and taskbar icon, not a browser)
 - installs it to `%LOCALAPPDATA%\Programs\DriveRecover`
 - adds Start Menu and Desktop shortcuts
 - registers the app in **Settings → Apps** so you can uninstall it there
 
-Installing doesn't need admin rights. The app asks for them when it starts.
+Installing doesn't need admin rights. The app asks for them when it starts. The installer opens DriveRecover when it's done.
+
+If it doesn't open, run `Get-Content "$env:TEMP\DriveRecover.log" -Tail 30` and look at the last lines.
 
 From a downloaded copy, run `powershell -ExecutionPolicy Bypass -File .\install.ps1`. Add `-NoDesktopShortcut` to skip the Desktop shortcut, or `-Uninstall` to remove the app.
 

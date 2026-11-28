@@ -97,7 +97,7 @@ def _main(argv=None):
     ap.add_argument("--port", type=int, default=0)
     ap.add_argument("--no-elevate", action="store_true", help="don't ask for administrator rights")
     ap.add_argument("--no-window", action="store_true", help="print the URL instead of opening a window")
-    ap.add_argument("--browser", action="store_true", help="skip the native window; use an Edge/Chrome app window")
+    ap.add_argument("--browser", action="store_true", help="use a browser window instead of the app's own window")
     ap.add_argument("--elevated-restart", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     _setup_logging()
@@ -123,25 +123,69 @@ def _main(argv=None):
         except KeyboardInterrupt:
             return 0
 
+    # Windows and macOS: DriveRecover always opens in its own native window.
+    # (Windows draws it with WebView2, the system web component built into Windows 11.)
+    native_required = disks.SYSTEM in ("windows", "mac") and not args.browser
     use_native = not args.browser and not (disks.SYSTEM == "linux" and os.geteuid() == 0)
     if use_native:
         try:
-            import webview  # optional: pip install pywebview -> true native window
-            log("opening native window (pywebview)")
-            icon = os.path.join(os.path.dirname(__file__), "ui", "icon.png")
-            webview.create_window("DriveRecover", url, width=1280, height=840, min_size=(900, 600))
-            webview.start(icon=icon if os.path.exists(icon) else None)
-            if app.pinged:
-                log("native window closed")
-                while app.busy():          # let a running task (e.g. a wipe) finish
-                    time.sleep(2)
+            import webview
+        except ImportError as e:
+            webview = None
+            log(f"pywebview not available: {e!r}")
+            if native_required:
+                _error_box("DriveRecover's window component is missing from this build.\n\n"
+                           "Run the installer again:\n"
+                           "irm https://raw.githubusercontent.com/unknownleaves/driverecover/main/install.ps1 | iex\n\n"
+                           f"Details: {LOG_PATH}")
                 httpd.shutdown()
-                return 0
-            log("native window never loaded the app - falling back to a browser window")
-        except ImportError:
-            log("pywebview not available")
-        except Exception as e:
-            log(f"native window failed: {e!r} - falling back to a browser window")
+                return 1
+        if webview is not None:
+            try:
+                log("opening native window")
+                icon = os.path.join(os.path.dirname(__file__), "ui", "icon.png")
+                window = webview.create_window("DriveRecover", url, width=1280, height=840,
+                                               min_size=(900, 600), background_color="#0E1116")
+
+                def on_closing():
+                    if app.busy():
+                        try:
+                            return window.create_confirmation_dialog(
+                                "DriveRecover", "A task is still running. Closing stops it - a wipe would be left "
+                                "unfinished. Close anyway?")
+                        except Exception:
+                            return True
+                    return True
+                try:
+                    window.events.closing += on_closing
+                except Exception:
+                    pass
+                kw = {"gui": "edgechromium"} if disks.SYSTEM == "windows" else {}
+                webview.start(icon=icon if os.path.exists(icon) else None, **kw)
+                if app.busy() and app.job:
+                    app.job.cancel.set()
+                    for _ in range(30):
+                        if not app.busy():
+                            break
+                        time.sleep(1)
+                if app.pinged or native_required:
+                    log("native window closed" if app.pinged else "native window closed without loading the app")
+                    httpd.shutdown()
+                    return 0
+                log("native window never loaded the app - falling back to a browser window")
+            except Exception as e:
+                log(f"native window failed: {e!r}")
+                if native_required:
+                    msg = str(e)
+                    hint = ""
+                    if disks.SYSTEM == "windows" and ("webview2" in msg.lower() or "edgechromium" in msg.lower()
+                                                     or "runtime" in msg.lower()):
+                        hint = ("\n\nInstall the Microsoft Edge WebView2 Runtime (it's part of Windows 11; "
+                                "on Windows 10 get it from https://go.microsoft.com/fwlink/p/?LinkId=2124703), "
+                                "then start DriveRecover again.")
+                    _error_box(f"DriveRecover couldn't open its window:\n\n{msg}{hint}\n\nDetails: {LOG_PATH}")
+                    httpd.shutdown()
+                    return 1
 
     proc = open_window(url)
     log(f"opened app window: {'browser app window' if proc else 'default browser'}")
