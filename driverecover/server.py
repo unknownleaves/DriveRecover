@@ -18,7 +18,7 @@ import time as _time
 
 from . import core, disks, drivecheck, evidence, freespace, report
 
-VERSION = "1.2.2"
+VERSION = "1.3.0"
 
 
 def _ui_dir():
@@ -62,6 +62,7 @@ class App:
         self.checks = {}      # source id -> drive check result
         self.evidence = {}    # source id -> list of proof-file records
         self.shred = {}       # volume id -> files to securely delete
+        self.on_focus = None  # set by the launcher: bring the window to the front
         self.pinged = False
         self._disks = []
         self.disk_error = None
@@ -434,6 +435,10 @@ def make_handler(app, port_ref):
                     if ok:
                         threading.Timer(1.5, lambda: os._exit(0)).start()
                     return self._send(200, {"ok": ok})
+                if path == "/api/focus":
+                    if app.on_focus:
+                        app.on_focus()
+                    return self._send(200, {"ok": True})
                 if path == "/api/volumes":
                     vols, err = _volumes(app)
                     return self._send(200, {"volumes": vols, "error": err})

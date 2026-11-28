@@ -29,11 +29,12 @@ param(
     [string]$Repo = 'unknownleaves/driverecover',
     [string]$Branch = 'main',
     [switch]$NoDesktopShortcut,
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    [switch]$FromSource
 )
 
 function Install-DriveRecover {
-    param($InstallDir, $Repo, $Branch, [bool]$NoDesktopShortcut, [bool]$Uninstall, $ScriptDir)
+    param($InstallDir, $Repo, $Branch, [bool]$NoDesktopShortcut, [bool]$Uninstall, $ScriptDir, [bool]$FromSource)
 
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'   # makes Invoke-WebRequest much faster on PS 5.1
@@ -60,6 +61,24 @@ function Install-DriveRecover {
         if (Test-Path $InstallDir) { Remove-Item $InstallDir -Recurse -Force }
         Write-Host "$AppName has been removed." -ForegroundColor Green
         return
+    }
+
+    # ------------------------------------------------------------------ tested installer first
+    # GitHub builds and tests DriveRecover-Setup.exe on Windows; use it when available.
+    if (-not $FromSource) {
+        try {
+            Step 'Downloading the tested DriveRecover installer'
+            $setup = Join-Path $env:TEMP 'DriveRecover-Setup.exe'
+            Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/$Repo/releases/latest/download/DriveRecover-Setup.exe" -OutFile $setup
+            Step 'Installing'
+            Start-Process -FilePath $setup -ArgumentList '/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
+            Remove-Item $setup -Force -ErrorAction SilentlyContinue
+            Write-Host 'DriveRecover is installed. Open it from the Start Menu.' -ForegroundColor Green
+            Start-Process (Join-Path $env:LOCALAPPDATA 'Programs\DriveRecover\app\DriveRecover.exe') -ErrorAction SilentlyContinue
+            return
+        } catch {
+            Info "No ready-made installer available ($($_.Exception.Message)) - building from source instead."
+        }
     }
 
     # ------------------------------------------------------------------ python 3.12
@@ -206,7 +225,7 @@ Write-Host '$AppName has been removed.'
     foreach ($l in $links) {
         $s = $shell.CreateShortcut($l)
         $s.TargetPath = $InstalledExe
-        $s.WorkingDirectory = $InstallDir
+        $s.WorkingDirectory = $Target
         $s.IconLocation = "$Icon,0"
         $s.Description = 'Recover deleted files and securely wipe drives'
         $s.Save()
@@ -217,7 +236,7 @@ Write-Host '$AppName has been removed.'
     $size = [int]((Get-ChildItem $InstallDir -Recurse | Measure-Object Length -Sum).Sum / 1KB)
     $props = @{
         DisplayName     = $AppName
-        DisplayVersion  = '1.2.2'
+        DisplayVersion  = '1.3.0'
         Publisher       = 'DriveRecover'
         DisplayIcon     = $Icon
         InstallLocation = $InstallDir
@@ -245,7 +264,8 @@ Write-Host '$AppName has been removed.'
 try {
     $scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { $null }
     Install-DriveRecover -InstallDir $InstallDir -Repo $Repo -Branch $Branch `
-        -NoDesktopShortcut ([bool]$NoDesktopShortcut) -Uninstall ([bool]$Uninstall) -ScriptDir $scriptDir
+        -NoDesktopShortcut ([bool]$NoDesktopShortcut) -Uninstall ([bool]$Uninstall) -ScriptDir $scriptDir `
+        -FromSource ([bool]$FromSource)
 } catch {
     Write-Host ''
     Write-Host "Installation failed: $($_.Exception.Message)" -ForegroundColor Red

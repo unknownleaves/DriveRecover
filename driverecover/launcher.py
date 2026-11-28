@@ -80,6 +80,39 @@ def _error_box(msg):
     print(msg, file=sys.stderr)
 
 
+def _data_dir():
+    base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".local", "share")
+    d = os.path.join(base, "DriveRecover")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+_mutex = None
+
+
+def _already_running():
+    """Windows: if another DriveRecover window is open, bring it to the front and return True."""
+    global _mutex
+    if disks.SYSTEM != "windows":
+        return False
+    try:
+        import ctypes
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        _mutex = k.CreateMutexW(None, False, "Local\\DriveRecover.App")
+        if ctypes.get_last_error() != 183:   # ERROR_ALREADY_EXISTS
+            return False
+        import json
+        import urllib.request
+        info = json.load(open(os.path.join(_data_dir(), "instance.json")))
+        req = urllib.request.Request(f"http://127.0.0.1:{info['port']}/api/focus", data=b"{}", method="POST",
+                                     headers={"X-Token": info["token"], "Content-Type": "application/json"})
+        urllib.request.urlopen(req, timeout=5).read()
+        return True
+    except Exception as e:
+        log(f"another instance check: {e!r}")
+        return False
+
+
 def _webview2_version():
     if disks.SYSTEM != "windows":
         return "n/a"
@@ -142,6 +175,11 @@ def _main(argv=None):
     log(f"start v{__import__('driverecover.server', fromlist=['VERSION']).VERSION} {disks.SYSTEM} "
         f"frozen={getattr(sys, 'frozen', False)} admin={disks.is_admin()} args={sys.argv[1:]}")
 
+    selftest = os.environ.get("DRIVERECOVER_SELFTEST", "")
+    if _already_running():
+        log("DriveRecover is already open - brought its window to the front")
+        return 0
+
     if not args.demo and not args.no_elevate and not args.elevated_restart and not disks.is_admin():
         if disks.relaunch_elevated(sys.argv[1:] + ["--elevated-restart"]):
             log("relaunched with administrator rights")
@@ -152,6 +190,12 @@ def _main(argv=None):
     httpd, port = serve(app, args.port)
     url = f"http://127.0.0.1:{port}/#t={app.token}"
     log(f"server listening on 127.0.0.1:{port} (open {url} in a browser if no window appears)")
+    try:
+        import json
+        with open(os.path.join(_data_dir(), "instance.json"), "w") as f:
+            json.dump({"port": port, "token": app.token, "pid": os.getpid()}, f)
+    except OSError:
+        pass
 
     if args.no_window:
         print(url, flush=True)
@@ -201,11 +245,41 @@ def _main(argv=None):
                     window.events.closing += on_closing
                 except Exception:
                     pass
+
+                def focus():
+                    for fn in (lambda: window.restore(), lambda: window.show()):
+                        try:
+                            fn()
+                        except Exception:
+                            pass
+                    try:
+                        window.on_top = True
+                        window.on_top = False
+                    except Exception:
+                        pass
+                app.on_focus = focus
+
+                if selftest:
+                    import threading
+
+                    def watch():
+                        t0 = time.time()
+                        while not app.pinged and time.time() - t0 < 90:
+                            time.sleep(0.5)
+                        log("SELFTEST OK window loaded" if app.pinged else "SELFTEST FAIL window did not load in 90 s")
+                        if selftest == "hold":
+                            time.sleep(45)
+                        try:
+                            window.destroy()
+                        except Exception:
+                            os._exit(0 if app.pinged else 3)
+                    threading.Thread(target=watch, daemon=True).start()
                 kw = {"gui": "edgechromium"} if disks.SYSTEM == "windows" else {}
                 log("starting window loop")
                 try:
-                    webview.start(icon=icon if os.path.exists(icon) else None, debug=False, **kw)
-                except TypeError:  # older pywebview without the icon argument
+                    webview.start(icon=icon if os.path.exists(icon) else None, debug=False, private_mode=False,
+                                  storage_path=os.path.join(_data_dir(), "WebView2"), **kw)
+                except TypeError:  # older pywebview without these arguments
                     webview.start(debug=False, **kw)
                 log("window loop ended")
                 if app.busy() and app.job:
@@ -217,7 +291,7 @@ def _main(argv=None):
                 if app.pinged or native_required:
                     log("native window closed" if app.pinged else "native window closed without loading the app")
                     httpd.shutdown()
-                    return 0
+                    return 0 if (app.pinged or not selftest) else 3
                 log("native window never loaded the app - falling back to a browser window")
             except Exception as e:
                 log(f"native window failed: {e!r}")

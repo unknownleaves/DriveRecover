@@ -52,7 +52,12 @@ Two things it can't reach: copies of the file elsewhere (backups, cloud sync, On
 
 One overwrite pass is enough on modern hard drives (NIST SP 800-88). Passes **cannot** reliably wipe SSDs because their spare blocks are hidden from software. For SSDs, use the drive's own Secure Erase or Sanitize (the app shows how).
 
-## Windows 11: one-line install
+## Windows 10/11: download and install
+
+Download **[DriveRecover-Setup.exe](https://github.com/unknownleaves/driverecover/releases/latest/download/DriveRecover-Setup.exe)** and double-click it. Every release is built and tested on Windows by GitHub before it's published: the app has to open from the Start Menu, reuse its window when opened a second time, and uninstall cleanly.
+
+## Windows: one-line install (alternative)
+
 
 Open **PowerShell** (Start, then type "PowerShell") and paste:
 
