@@ -210,6 +210,93 @@ def _mac_boot_disk():
     return _boot
 
 
+# ------------------------------------------------------------------- volumes
+def list_volumes():
+    """Mounted volumes (for free-space wipes): id, mount, label, fs, size, free, disk_id."""
+    try:
+        if SYSTEM == "windows":
+            return _volumes_windows(), None
+        if SYSTEM == "mac":
+            return _volumes_mac(), None
+        return _volumes_linux(), None
+    except Exception as e:
+        return [], f"Couldn't list volumes: {e}"
+
+
+def _vol(id, mount, label, fs, disk_id, system=False):
+    try:
+        u = shutil.disk_usage(mount)
+        size, free = u.total, u.free
+    except OSError:
+        size = free = 0
+    readonly = False
+    if hasattr(os, "statvfs"):
+        try:
+            readonly = bool(os.statvfs(mount).f_flag & os.ST_RDONLY)
+        except OSError:
+            pass
+    return {"id": id, "mount": mount, "label": label or "", "fs": fs or "", "size": size, "free": free,
+            "disk_id": disk_id, "system": bool(system), "readonly": readonly}
+
+
+def _volumes_windows():
+    script = r"""
+$v = Get-Volume | Where-Object { $_.DriveLetter } | Select-Object @{n='L';e={"$($_.DriveLetter)"}},FileSystemLabel,@{n='FS';e={"$($_.FileSystem)"}}
+$p = Get-Partition | Where-Object { $_.DriveLetter } | Select-Object @{n='L';e={"$($_.DriveLetter)"}},DiskNumber,IsBoot,IsSystem
+[pscustomobject]@{v=@($v);p=@($p)} | ConvertTo-Json -Depth 4 -Compress
+"""
+    data = json.loads(_ps(script, check=True).stdout)
+    parts = {p["L"]: p for p in data.get("p") or []}
+    sysdrive = os.environ.get("SystemDrive", "C:").rstrip(":").upper()
+    out = []
+    for v in data.get("v") or []:
+        L = v["L"].upper()
+        p = parts.get(L)
+        if not p:
+            continue
+        out.append(_vol(f"vol:{L}:", f"{L}:\\", v.get("FileSystemLabel"), v.get("FS"), f"disk{p['DiskNumber']}",
+                        system=(L == sysdrive)))
+    return out
+
+
+def _volumes_linux():
+    r = _run(["lsblk", "-J", "-b", "-o", "NAME,PATH,FSTYPE,MOUNTPOINT,LABEL,TYPE"], check=True)
+    out = []
+    include_loop = os.environ.get("DRIVERECOVER_INCLUDE_LOOP") == "1"
+    fstypes = {}
+    try:
+        for line in open("/proc/mounts"):
+            parts = line.split()
+            fstypes.setdefault(parts[1].replace("\\040", " "), parts[2])
+    except OSError:
+        pass
+
+    def walk(node, disk_path):
+        mp = node.get("mountpoint")
+        fs = node.get("fstype") or fstypes.get(mp or "")
+        if mp and mp != "[SWAP]" and fs:
+            out.append(_vol("vol:" + (node.get("path") or node["name"]), mp, node.get("label"), fs,
+                            disk_path, system=mp in ("/", "/boot", "/boot/efi", "/usr", "/var")))
+        for c in node.get("children") or []:
+            walk(c, disk_path)
+
+    for d in json.loads(r.stdout).get("blockdevices", []):
+        if d.get("type") == "disk" or (include_loop and d.get("type") == "loop"):
+            walk(d, d.get("path") or "/dev/" + d["name"])
+    return out
+
+
+def _volumes_mac():
+    out = []
+    for line in _run(["mount"]).stdout.splitlines():
+        m = re.match(r"^/dev/(disk\d+)s\d+\S* on (.+) \(([^,]+),", line)
+        if not m or not (m.group(2) == "/" or m.group(2).startswith("/Volumes/")):
+            continue
+        out.append(_vol("vol:" + m.group(2), m.group(2), os.path.basename(m.group(2)) or "Macintosh HD",
+                        m.group(3), m.group(1), system=m.group(2) == "/"))
+    return out
+
+
 # ------------------------------------------------------------------- wipe prep
 def prepare_for_wipe(disk):
     """Take the disk out of use so raw writes are allowed. Raises on failure."""

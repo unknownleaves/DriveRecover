@@ -116,6 +116,7 @@ label.check input{width:18px;height:18px;margin:1px 0 0;accent-color:#F87171}
     <nav aria-label="Main">
       <button data-page="recover">Recover</button>
       <button data-page="image">Create image</button>
+      <button data-page="free">Clean free space</button>
       <button data-page="wipe" class="danger">Secure wipe</button>
     </nav>
     <div class="hstatus" id="hstatus"></div>
@@ -138,7 +139,7 @@ label.check input{width:18px;height:18px;margin:1px 0 0;accent-color:#F87171}
 const TOKEN = new URLSearchParams(location.hash.slice(1)).get("t") || "";
 const S = {sources: [], sel: null, page: "recover", job: null, files: [], analyses: {}, admin: true,
            system: "", demo: false, out: "", dest: "", types: {Photos:1, Documents:1, Videos:1, Audio:1, Other:1},
-           passes: 1, custom: 10, verify: true, verifyEach: false, finalZero: true, removeHpa: true, checks: {}, proof: {}, confirm: "", ssdAck: false, showCarve: false, eraseHelp: {}};
+           freeVerify: true, freeNames: true, freeTrim: true, shred: {}, volumes: null, vol: null, passes: 1, custom: 10, verify: true, verifyEach: false, finalZero: true, removeHpa: true, checks: {}, proof: {}, confirm: "", ssdAck: false, showCarve: false, eraseHelp: {}};
 const COLORS = {data: "#2DD4BF", random: "#8B5CF6", zero: "#2A313B", wiped: "#FCD34D"};
 const GROUPS = {Photos: ["jpg","png","gif","bmp","webp","heic"], Documents: ["pdf","docx","xlsx","pptx","doc","xls","ppt","epub","msg"],
                 Videos: ["mp4","mov","avi"], Audio: ["mp3","wav","m4a"], Other: ["zip","jar","sqlite","ole"]};
@@ -184,7 +185,9 @@ const label = (d) => (S.system === "windows" && d.number != null && !d.image ? "
 // ------------------------------------------------------------------ render
 function renderChrome(){
   document.querySelectorAll("nav button").forEach(b => b.setAttribute("aria-current", b.dataset.page === S.page ? "page" : "false"));
-  $("#hstatus").innerHTML = S.page === "wipe"
+  $("#hstatus").innerHTML = S.page === "free"
+    ? `${icon("shield", "#2DD4BF", 16)} Your existing files are never touched`
+    : S.page === "wipe"
     ? `${icon("warn", "#FCA5A5", 16)} Writes to the selected drive`
     : `${icon("shield", "#2DD4BF", 16)} Read-only — the source drive is never written`;
   $("#banner").innerHTML = S.demo
@@ -334,6 +337,59 @@ function pageImage(d){
   return html;
 }
 
+// ------------------------------------------------------------- free space
+const FREE_PHASE = {fill: "Filling free space", verify: "Verifying", names: "Clearing deleted file names", cleanup: "Cleaning up", trim: "Running TRIM"};
+function pageFree(d){
+  const j = S.job && S.job.kind === "freespace" && S.job.meta.source === d.id ? S.job : null;
+  let html = `<div><h1>Clean free space</h1><p class="muted" style="margin:8px 0 0;max-width:760px">Overwrites the empty space on a drive — where deleted files still live — without touching the files you have now. Afterwards, recovery tools (Disk Drill, PhotoRec, Autopsy…) can't bring back anything you deleted earlier.</p></div>`;
+  if (j && j.state === "running"){
+    const p = j.progress || {};
+    html += `<div class="card mono muted" style="font-size:13px">${esc(j.meta.mount)} · ${esc(j.meta.fs || "")}${j.meta.files ? ` · securely deleting ${j.meta.files} file(s)` : ""}</div>`;
+    html += progressBlock(j, FREE_PHASE[p.phase] || "Starting");
+    html += `<div class="note warn">${icon("warn", "#FCD34D", 20)}<div>The drive is temporarily full while this runs — other programs may warn about low disk space. It's freed again automatically at the end. If you cancel, the temporary files are removed too.</div></div>`;
+    return html;
+  }
+  if (j && j.state !== "running"){
+    const r = j.result || {};
+    if (j.state === "done"){
+      const left = r.left_unwritten || 0;
+      html += `<div class="note ${r.ok ? "good" : "bad"}">${icon(r.ok ? "check" : "x", r.ok ? "#5EEAD4" : "#FCA5A5", 22)}<div><strong>${r.ok ? "Free space wiped and verified." : "Free-space wipe incomplete."}</strong>
+        <span style="color:#B6C2CF"> ${human(r.written)} overwritten with random data${r.verified ? `, read back with ${r.mismatches} mismatch(es)` : ""}. ${left === 0 ? "No free space was left unwritten" : human(left) + " couldn't be written"} (coverage ${((r.coverage || 1) * 100).toFixed(2)}%).
+        ${r.names_cleared != null ? ` ${r.names_cleared.toLocaleString()} deleted-file records cleared.` : ""}${r.trim ? (r.trim.ok ? " TRIM done." : " TRIM failed.") : ""}</span></div></div>`;
+      if (r.shredded && r.shredded.length) html += `<section class="card"><h2>Securely deleted files</h2><table style="font-size:13px;margin-top:8px"><tbody>${r.shredded.map(x => `<tr><td><strong>${esc(x.name)}</strong></td>
+        <td class="mono" style="font-size:12px">${x.proof && x.after ? `before: ${esc(x.proof.before_preview.slice(0, 23))}<br>after:&nbsp; ${esc(x.after.after_preview.slice(0, 23))}` : '<span class="muted">' + esc(x.note || "deleted") + "</span>"}</td>
+        <td>${x.after ? (x.after.original_found ? '<span class="pill" style="background:#2A1617;color:#FCA5A5">still present</span>' : '<span class="pill ok">gone</span>') : '<span class="pill ok">deleted</span>'}</td></tr>`).join("")}</tbody></table></section>`;
+      if (r.report) html += `<div class="row"><button class="btn primary" id="openreport">Open report</button><button class="btn" id="openreports">Open reports folder</button></div>`;
+    } else if (j.state === "cancelled") html += `<div class="note warn">${icon("warn", "#FCD34D", 22)}<div><strong>Stopped.</strong> The temporary files were removed. Run it again to finish cleaning.</div></div>`;
+    else html += `<div class="note bad">${icon("x", "#FCA5A5", 22)}<div><strong>Couldn't finish.</strong> ${esc(j.error)}</div></div>`;
+  }
+  if (d.image && !d.demo){ return html + `<div class="note info">${icon("info", "#9AA4B2", 20)}<div>Free-space cleaning works on drives with a mounted volume (a drive letter), not on disk image files.</div></div>`; }
+  const vols = (S.volumes || []).filter(v => v.disk_id === d.id && !v.readonly);
+  if (!S.volumes) return html + `<p class="muted">Loading volumes…</p>`;
+  if (!vols.length) return html + `<div class="note info">${icon("info", "#9AA4B2", 20)}<div>This drive has no writable volume with a drive letter. Format it, or pick another drive.</div></div>`;
+  if (!vols.find(v => v.id === S.vol)) S.vol = vols[0].id;
+  const v = vols.find(x => x.id === S.vol);
+  const ntfs = (v.fs || "").toUpperCase() === "NTFS";
+  const files = S.shred[v.id] || [];
+  html += `<section class="card" aria-label="Volume" style="display:flex;flex-direction:column;gap:12px"><h2>Volume</h2>
+    <div class="chips">${vols.map(x => `<button class="chip" data-vol="${esc(x.id)}" aria-pressed="${x.id === v.id}">${esc(x.mount)} ${esc(x.label)} · ${esc(x.fs)} · ${human(x.free)} free</button>`).join("")}</div>
+    ${v.system ? `<p class="muted" style="margin:0;font-size:13px">This is your system drive. That's fine — close other programs first, since the drive is briefly full while cleaning.</p>` : ""}</section>`;
+  html += `<section class="card" aria-label="Files to securely delete" style="display:flex;flex-direction:column;gap:10px">
+    <div class="row between"><h2>Securely delete files <span class="muted" style="font-weight:400">(optional)</span></h2><button class="btn" id="addshred" style="height:36px">Add file…</button></div>
+    <p class="muted" style="margin:0;font-size:13px">These files are overwritten, deleted, and then their old sectors are checked after the cleaning to prove the data is gone.</p>
+    ${files.length ? `<table style="font-size:13px"><tbody>${files.map(x => `<tr><td><strong>${esc(x.name)}</strong><div class="muted" style="font-size:12px">${human(x.size)}${x.proof ? " · located at disk offset " + x.proof.extents[0].disk_offset.toLocaleString() : ""}</div>${x.note ? `<div class="muted" style="font-size:12px">${esc(x.note)}</div>` : ""}</td><td style="width:90px"><button class="chip" data-unshred="${esc(x.path)}" aria-label="Remove ${esc(x.name)}">Remove</button></td></tr>`).join("")}</tbody></table>` : ""}
+  </section>`;
+  const reads = S.freeVerify ? 2 : 1;
+  const hrs = v.free / (150 * 1048576) * reads / 3600;
+  html += `<section class="card" aria-label="Options" style="display:flex;flex-direction:column;gap:12px"><h2>Options</h2>
+    <label class="check"><input type="checkbox" id="fverify" ${S.freeVerify ? "checked" : ""}> Verify by reading the fill back from the disk (recommended)</label>
+    ${ntfs ? `<label class="check"><input type="checkbox" id="fnames" ${S.freeNames ? "checked" : ""}> Clear deleted file names and tiny files from the NTFS file table</label>` : ""}
+    ${d.ssd ? `<label class="check"><input type="checkbox" id="ftrim" ${S.freeTrim ? "checked" : ""}> Run TRIM afterwards (SSD) — the drive then erases all free space itself</label>` : ""}
+    <p style="margin:0;font-size:13px" class="muted">Estimated time: <strong style="color:#E6EDF3">≈ ${hrs < 1 ? Math.max(1, Math.round(hrs * 60)) + " min" : hrs.toFixed(1) + " h"}</strong> for ${human(v.free)} of free space. A report is saved to Documents\\DriveRecover Reports.</p>
+    <div class="row"><button class="btn primary" id="gofree" ${running() ? "disabled" : ""}>${files.length ? `Delete ${files.length} file(s) and clean free space` : "Clean free space"}</button></div></section>`;
+  return html;
+}
+
 // ------------------------------------------------------------------- wipe
 function planFor(n){
   const plan = Array.from({length: n}, (_, i) => PAT[i % PAT.length]);
@@ -453,7 +509,11 @@ function render(){
     api("/api/drive-check", {source: d.id}).then(c => { S.checks[d.id] = c; }).catch(e => { S.checks[d.id] = {model: d.name, issues: [], unknown: ["drive check (" + e.message + ")"], notes: []}; }).finally(() => { S.checking = false; render(); });
     api("/api/evidence", {source: d.id}).then(r => { S.proof[d.id] = r.files; render(); }).catch(() => {});
   }
-  m.innerHTML = `<div class="wrap">${S.page === "recover" ? pageRecover(d) : S.page === "image" ? pageImage(d) : pageWipe(d)}</div>`;
+  if (S.page === "free" && !S.volumes && !S.loadingVols){
+    S.loadingVols = true;
+    api("/api/volumes", {}).then(r => { S.volumes = r.volumes; if (r.error) toast(r.error); }).catch(e => toast(e.message)).finally(() => { S.loadingVols = false; render(); });
+  }
+  m.innerHTML = `<div class="wrap">${S.page === "recover" ? pageRecover(d) : S.page === "image" ? pageImage(d) : S.page === "free" ? pageFree(d) : pageWipe(d)}</div>`;
   bind();
   if (keep){ const el = document.getElementById(keep); if (el){ el.focus(); try { if (caret != null) el.setSelectionRange(caret, caret); } catch(e){} } }
 }
@@ -494,6 +554,23 @@ function bind(){
     const r = await api("/api/evidence", {source: S.sel, add: p}); S.proof[S.sel] = r.files; render();
   }));
   document.querySelectorAll("[data-rm]").forEach(b => b.onclick = () => act(async () => { const r = await api("/api/evidence", {source: S.sel, remove: b.dataset.rm}); S.proof[S.sel] = r.files; render(); }));
+  document.querySelectorAll("[data-vol]").forEach(b => b.onclick = () => { S.vol = b.dataset.vol; render(); });
+  on("fverify", e => { S.freeVerify = e.target.checked; render(); }, "change");
+  on("fnames", e => { S.freeNames = e.target.checked; render(); }, "change");
+  on("ftrim", e => { S.freeTrim = e.target.checked; render(); }, "change");
+  on("addshred", () => act(async () => {
+    let p = (await api("/api/pick", {kind: "anyfile"})).path;
+    if (!p) p = prompt("Full path of the file to securely delete:") || "";
+    if (!p) return;
+    const r = await api("/api/shred", {volume: S.vol, add: p}); S.shred[S.vol] = r.files; render();
+  }));
+  document.querySelectorAll("[data-unshred]").forEach(b => b.onclick = () => act(async () => { const r = await api("/api/shred", {volume: S.vol, remove: b.dataset.unshred}); S.shred[S.vol] = r.files; render(); }));
+  on("gofree", () => act(async () => {
+    const n = (S.shred[S.vol] || []).length;
+    if (n && !confirm(`Permanently delete ${n} file(s)? They can't be recovered afterwards.`)) return;
+    S.job = await api("/api/freespace", {volume: S.vol, verify: S.freeVerify, clear_names: S.freeNames, trim: S.freeTrim});
+    S.shred[S.vol] = []; render(); poll();
+  }));
   on("openreport", () => act(() => api("/api/open-file", {path: S.job.result.report})));
   on("openreports", () => act(() => api("/api/open-folder", {path: S.job.result.report.replace(/[\\/][^\\/]*$/, "")})));
   on("ssdack", e => { S.ssdAck = e.target.checked; render(); }, "change");
@@ -518,6 +595,7 @@ async function poll(){
       if (j.kind === "analyze" && j.state === "done") S.analyses[j.meta.source] = j.result;
       render();
     }
+    if (S.job && S.job.kind === "freespace" && S.job.state !== "running"){ S.volumes = null; }
     if (S.job && S.job.kind === "wipe" && S.job.state !== "running"){ const sid = S.job.meta.source; delete S.analyses[sid]; delete S.checks[sid]; S.proof[sid] = []; refresh(true); }
   } catch (e) { toast(e.message); } finally { polling = false; }
 }
@@ -529,7 +607,7 @@ function apply(st){
 async function refresh(post){ const st = post ? await api("/api/refresh", {}) : await api("/api/state"); apply(st); if (st.job && !S.job){ S.job = st.job; } render(); if (running()) poll(); }
 
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => { S.page = b.dataset.page; S.confirm = ""; render(); });
-$("#refresh").onclick = () => act(() => refresh(true));
+$("#refresh").onclick = () => act(() => { S.volumes = null; return refresh(true); });
 $("#openimg").onclick = () => act(async () => {
   if (running()) throw new Error("Wait for the current task to finish, or cancel it.");
   let p = (await api("/api/pick", {kind: "open"})).path;

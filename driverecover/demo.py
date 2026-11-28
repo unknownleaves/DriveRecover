@@ -72,3 +72,13 @@ def disks():
                 "ssd": ssd, "confirm": confirm, "image": True, "demo": True}
     return [d(1, hdd, "Demo hard drive", "HDD", [], "WIPE DISK 1"),
             d(2, usb, "Demo USB stick", "Flash", [], "WIPE DISK 2", ssd=True)]
+
+
+def volumes():
+    """A demo volume: a temp folder; the free-space wipe is capped at 32 MB in demo mode."""
+    import shutil
+    root = os.path.join(DIR, "demo-volume")
+    os.makedirs(root, exist_ok=True)
+    u = shutil.disk_usage(root)
+    return [{"id": "vol:demo", "mount": root, "label": "Demo volume", "fs": "NTFS", "size": u.total,
+             "free": min(u.free, 32 << 20), "disk_id": "demo1", "system": False, "readonly": False}]

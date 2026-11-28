@@ -147,3 +147,64 @@ Reference: NIST SP 800-88 - a single verified overwrite of all user-addressable 
     with open(path, "w", encoding="utf-8") as f:
         f.write(doc)
     return path
+
+
+def write_freespace(folder, vol, disk, res, shredded, ev_after, version):
+    os.makedirs(folder, exist_ok=True)
+    stamp = time.strftime("%Y-%m-%d %H.%M", time.localtime(res["finished"]))
+    name = re.sub(r"[^\w .-]+", "_", (vol.get("label") or vol["mount"]))[:30].strip() or "volume"
+    path = os.path.join(folder, f"Free-space wipe report - {name} - {stamp}.html")
+    left = res.get("left_unwritten") or 0
+    if res["ok"]:
+        vclass, vtitle = "ok", "Free space wiped and verified."
+        vtext = (f"{human(res['written'])} of free space was overwritten with random data"
+                 f"{' and read back with 0 mismatches' if res['verified'] else ''}. "
+                 f"{'No free space was left unwritten.' if left == 0 else human(left) + ' was left unwritten.'} "
+                 "Deleted files that were stored in the free space can no longer be recovered.")
+    else:
+        vclass, vtitle = "bad", "Free-space wipe incomplete."
+        vtext = (f"{res['mismatches']} verification mismatch(es); {human(left)} of free space could not be written.")
+    rows = [("Volume", f"{_e(vol['mount'])} {_e(vol.get('label'))}"), ("File system", _e(vol.get("fs"))),
+            ("Drive", f"{_e(disk.get('name') if disk else '')} &middot; {_e(disk.get('kind') if disk else '')}"),
+            ("Free space before", f"{human(res['free_before'])} ({res['free_before']:,} bytes)"),
+            ("Overwritten", f"{human(res['written'])} ({res['written']:,} bytes) in {res['files']} file(s), random data"),
+            ("Left unwritten", "0 bytes" if left == 0 else f"{left:,} bytes"),
+            ("Coverage", f"{res.get('coverage', 1) * 100:.3f}%"),
+            ("Verification", ("read back from disk, " + ("OS cache bypassed" if res.get("verify_mode") == "direct" else _e(res.get("verify_mode"))) +
+                              f", {res['mismatches']} mismatch(es)") if res["verified"] else "not run"),
+            ("Deleted file names (NTFS)", f"{res['names_cleared']:,} freed file-table records reused" if res.get("names_cleared") is not None else "not applicable"),
+            ("TRIM", ("done" if res["trim"].get("ok") else "failed: " + _e(res["trim"].get("note"))) if res.get("trim") else "not run (hard drive)")]
+    files = ""
+    if shredded:
+        trs = []
+        for b, a in zip(shredded, ev_after):
+            if b.get("proof") and a:
+                res_tag = ('<span class="tag t-bad">original data still present</span>' if a["original_found"]
+                           else '<span class="tag t-ok">original data gone</span>')
+                trs.append(f"<tr><td><strong>{_e(b['name'])}</strong><br><span class='muted'>{b['size']:,} bytes</span><br>"
+                           f"<span class='mono muted'>SHA-256 {b['proof']['sha256']}</span></td>"
+                           f"<td class='mono'>{b['proof']['extents'][0]['disk_offset']:,}</td>"
+                           f"<td class='mono hex'>{_e(b['proof']['before_preview'])}<br><span class='muted'>{_e(b['proof']['before_text'])}</span></td>"
+                           f"<td class='mono hex'>{_e(a['after_preview'])}<br>{res_tag}</td></tr>")
+            else:
+                trs.append(f"<tr><td><strong>{_e(b['name'])}</strong><br><span class='muted'>{b['size']:,} bytes</span></td>"
+                           f"<td colspan='3' class='muted'>Deleted securely. {_e(b.get('note') or '')}</td></tr>")
+        files = (f"<h2>Securely deleted files</h2><p class='muted'>Each file's sectors were located on the raw disk before deletion, "
+                 f"then read again after the free-space wipe.</p><table><tr><th>File</th><th>Disk offset</th>"
+                 f"<th>First bytes before</th><th>Same bytes after</th></tr>{''.join(trs)}</table>")
+    doc = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Free-space wipe report</title><style>{CSS}</style></head>
+<body><div class="page"><div class="brand">DriveRecover {version} &middot; free-space wipe report</div>
+<h1>{_e(vol['mount'])} {_e(vol.get('label'))}</h1>
+<div class="muted">{_t(res['started'])} to {_t(res['finished'])} ({_dur(res['finished'] - res['started'])})</div>
+<div class="verdict {vclass}"><div><strong>{_e(vtitle)}</strong><br>{_e(vtext)}</div></div>
+<h2>Details</h2><table>{''.join(f'<tr><th style="width:38%">{k}</th><td>{v}</td></tr>' for k, v in rows)}</table>
+<p class="muted">Existing files were not touched. Free space was filled until the file system reported the volume full, the fill was
+verified, and then removed.</p>
+{files}
+<h2>System</h2><table><tr><th style="width:38%">Software</th><td>DriveRecover {version}</td></tr>
+<tr><th>Computer</th><td>{_e(platform.node())} &middot; {_e(platform.platform())}</td></tr></table>
+<p class="noprint muted" style="margin-top:30px">Print this page or save it as PDF (Ctrl+P) to keep a copy.</p>
+</div></body></html>"""
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(doc)
+    return path

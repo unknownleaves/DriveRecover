@@ -16,9 +16,9 @@ from importlib import resources
 
 import time as _time
 
-from . import core, disks, drivecheck, evidence, report
+from . import core, disks, drivecheck, evidence, freespace, report
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 
 def _ui_dir():
@@ -61,6 +61,7 @@ class App:
         self.last_ping = time.time()
         self.checks = {}      # source id -> drive check result
         self.evidence = {}    # source id -> list of proof-file records
+        self.shred = {}       # volume id -> files to securely delete
         self.pinged = False
         self._disks = []
         self.disk_error = None
@@ -250,12 +251,101 @@ class App:
                                    "verify_each": verify_each, "final_zero": final_zero}, run)
 
 
+def _same_volume(path, vol):
+    a, m = os.path.abspath(path), os.path.abspath(vol["mount"])
+    if os.name == "nt":
+        return a.upper().startswith(m.upper())
+    m = m.rstrip("/") or "/"
+    # the file's own mount point must be exactly this volume's
+    p = os.path.realpath(a)
+    while not os.path.ismount(p):
+        p = os.path.dirname(p)
+    return p == m
+
+
 def default_report_dir():
     home = os.path.expanduser("~")
     cands = [os.path.join(os.environ[k], "Documents") for k in ("OneDrive", "OneDriveConsumer") if os.environ.get(k)]
     cands.append(os.path.join(home, "Documents"))
     docs = next((c for c in cands if os.path.isdir(c)), home)
     return os.path.join(docs, "DriveRecover Reports")
+
+
+# --------------------------------------------------------------------- free space
+def _volumes(app):
+    if app.demo:
+        from . import demo
+        return demo.volumes(), None
+    return disks.list_volumes()
+
+
+def _find_volume(app, vid):
+    vols, _ = _volumes(app)
+    for v in vols:
+        if v["id"] == vid:
+            return v
+    raise ValueError("That volume is no longer available. Refresh the drive list.")
+
+
+def shred_add(app, vid, path):
+    v = _find_volume(app, vid)
+    path = os.path.abspath(os.path.expanduser(path.strip().strip('"')))
+    if not os.path.isfile(path):
+        raise ValueError("File not found.")
+    if not _same_volume(path, v):
+        raise ValueError(f"That file isn't on {v['mount']}. Pick files stored on the selected volume.")
+    lst = app.shred.setdefault(vid, [])
+    if any(x["path"] == path for x in lst):
+        raise ValueError("That file is already in the list.")
+    rec = {"path": path, "name": os.path.basename(path), "size": os.path.getsize(path), "proof": None, "note": None}
+    disk = next((d for d in app.all_sources() if d["id"] == v["disk_id"]), None)
+    if disk and not app.demo:
+        try:
+            rec["proof"] = evidence.locate(path, disk)
+        except evidence.EvidenceError as e:
+            rec["note"] = "No on-disk proof for this file: " + str(e)
+    else:
+        rec["note"] = "Demo volume: no on-disk proof."
+    lst.append(rec)
+    return lst
+
+
+def do_freespace(app, body):
+    v = _find_volume(app, body["volume"])
+    if v.get("readonly"):
+        raise ValueError("That volume is read-only.")
+    disk = next((d for d in app.all_sources() if d["id"] == v["disk_id"]), None)
+    ssd = bool(disk and disk.get("ssd"))
+    files = list(app.shred.get(v["id"], []))
+    verify = bool(body.get("verify", True))
+    clear_names = bool(body.get("clear_names", True))
+    trim = bool(body.get("trim", True))
+    report_dir = (body.get("report_dir") or "").strip() or default_report_dir()
+    limit = (32 << 20) if app.demo else None
+
+    def before_fill():
+        for f in files:
+            if os.path.exists(f["path"]):
+                freespace.shred_file(f["path"])
+
+    def run(job, p, f):
+        try:
+            res = freespace.wipe_free_space(v["mount"], v.get("fs", ""), ssd, verify, clear_names, trim,
+                                            progress=p, cancel=job.cancel, max_bytes=limit, before_fill=before_fill)
+            ev = [x["proof"] for x in files if x.get("proof")]
+            after = evidence.after(ev, disk["path"], disk.get("size") or None) if ev else []
+            it = iter(after)
+            ev_after = [next(it) if x.get("proof") else None for x in files]
+            res["shredded"] = [dict(x, after=a) for x, a in zip(files, ev_after)]
+            try:
+                res["report"] = report.write_freespace(report_dir, v, disk, res, files, ev_after, VERSION)
+            except Exception as e:
+                res["report_error"] = str(e)
+            return res
+        finally:
+            app.shred.pop(v["id"], None)
+    return app.start("freespace", {"source": v["disk_id"], "volume": v["id"], "mount": v["mount"],
+                                   "fs": v.get("fs"), "files": len(files)}, run)
 
 
 # --------------------------------------------------------------------- HTTP
@@ -344,6 +434,21 @@ def make_handler(app, port_ref):
                     if ok:
                         threading.Timer(1.5, lambda: os._exit(0)).start()
                     return self._send(200, {"ok": ok})
+                if path == "/api/volumes":
+                    vols, err = _volumes(app)
+                    return self._send(200, {"volumes": vols, "error": err})
+                if path == "/api/shred":
+                    vid = body["volume"]
+                    if body.get("add"):
+                        lst = shred_add(app, vid, body["add"])
+                    elif body.get("remove"):
+                        lst = [x for x in app.shred.get(vid, []) if x["path"] != body["remove"]]
+                        app.shred[vid] = lst
+                    else:
+                        lst = app.shred.get(vid, [])
+                    return self._send(200, {"files": lst})
+                if path == "/api/freespace":
+                    return self._send(200, do_freespace(app, body).snapshot())
                 if path == "/api/drive-check":
                     return self._send(200, app.drive_check(body["source"], bool(body.get("fresh"))))
                 if path == "/api/evidence":

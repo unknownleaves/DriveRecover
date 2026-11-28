@@ -5,7 +5,24 @@ Recover deleted files, image failing drives, and securely wipe drives on Windows
 - **Recover:** scans every byte of a drive for photos, documents, videos, audio and archives. It works after deletion, a quick format, or a damaged file system. The source drive is opened read-only and never written to.
 - **Analyze:** a sector map shows how much of the drive still holds data and how much is empty or wiped, so you know what to expect before recovering.
 - **Create image:** copies a failing drive to one file, skipping unreadable sectors, so you can recover from the copy.
+- **Clean free space:** overwrites the empty space on a drive you still use, where deleted files still live, without touching your current files. It can also securely delete chosen files and prove their old sectors no longer hold the data.
 - **Secure wipe:** 1–35 passes, then reads the last pass back to verify it. It refuses to wipe the drive your computer is running from, and you have to type a phrase like `WIPE DISK 1` to confirm.
+
+## Clean free space (protect a drive you keep using)
+
+Deleting a file only removes its name; its data stays on the disk until something overwrites it. That's what recovery tools find, whether that's Disk Drill or PhotoRec, Foremost and Autopsy on Kali, CAINE or SystemRescue. **Clean free space** removes those leftovers:
+
+1. **Fill:** fills all free space with random data. Random data means NTFS compression or an SSD controller can't skip any of it.
+2. **Verify:** reads the fill back with Windows' cache bypassed, so it checks the actual disk.
+3. **Clear deleted names:** on NTFS, reuses freed file-table entries so deleted file names and tiny files disappear too.
+4. **Clean up:** deletes the fill files.
+5. **TRIM:** on SSDs, runs TRIM afterwards.
+
+The report shows how much free space was written and confirms that none was left unwritten.
+
+Under **Securely delete files**, add files you want gone for good. DriveRecover records where each one sits on the disk, overwrites and deletes it, cleans the free space, then reads those old sectors again to show the data is gone.
+
+Two things it can't reach: copies of the file elsewhere (backups, cloud sync, OneDrive, Windows "Previous Versions"/shadow copies), and the unused space at the end of other files' clusters. For full protection against someone who takes the drive, turn on **BitLocker**.
 
 ## Proving a wipe (the "can anyone recover it?" test)
 
