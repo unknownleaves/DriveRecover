@@ -80,6 +80,43 @@ def _error_box(msg):
     print(msg, file=sys.stderr)
 
 
+def _webview2_version():
+    if disks.SYSTEM != "windows":
+        return "n/a"
+    try:
+        import winreg
+        key = r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+        for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+            try:
+                with winreg.OpenKey(hive, key) as k:
+                    return "WebView2 " + winreg.QueryValueEx(k, "pv")[0]
+            except OSError:
+                continue
+    except Exception:
+        pass
+    return "WebView2 not found"
+
+
+def _setup_crash_logging():
+    """Record native crashes (e.g. inside the window component) and pywebview's own log."""
+    try:
+        import faulthandler
+        global _fault_file
+        _fault_file = open(LOG_PATH, "a", buffering=1, encoding="utf-8")
+        faulthandler.enable(_fault_file, all_threads=True)
+    except Exception:
+        pass
+    try:
+        import logging
+        h = logging.FileHandler(LOG_PATH, encoding="utf-8")
+        h.setFormatter(logging.Formatter("%(asctime)s pywebview %(levelname)s %(message)s", "%Y-%m-%d %H:%M:%S"))
+        lg = logging.getLogger("pywebview")
+        lg.addHandler(h)
+        lg.setLevel(logging.DEBUG)
+    except Exception:
+        pass
+
+
 def _setup_logging():
     """Windowed builds have no console; send output to a log file instead of crashing."""
     if sys.stdout is None or sys.stderr is None or getattr(sys, "frozen", False):
@@ -101,6 +138,7 @@ def _main(argv=None):
     ap.add_argument("--elevated-restart", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     _setup_logging()
+    _setup_crash_logging()
     log(f"start v{__import__('driverecover.server', fromlist=['VERSION']).VERSION} {disks.SYSTEM} "
         f"frozen={getattr(sys, 'frozen', False)} admin={disks.is_admin()} args={sys.argv[1:]}")
 
@@ -142,7 +180,8 @@ def _main(argv=None):
                 return 1
         if webview is not None:
             try:
-                log("opening native window")
+                log(f"opening native window (pywebview {getattr(webview, '__version__', '?')}, "
+                    f"python {sys.version.split()[0]}, {_webview2_version()})")
                 icon = os.path.join(os.path.dirname(__file__), "ui", "icon.png")
                 window = webview.create_window("DriveRecover", url, width=1280, height=840,
                                                min_size=(900, 600), background_color="#0E1116")
@@ -161,7 +200,9 @@ def _main(argv=None):
                 except Exception:
                     pass
                 kw = {"gui": "edgechromium"} if disks.SYSTEM == "windows" else {}
-                webview.start(icon=icon if os.path.exists(icon) else None, **kw)
+                log("starting window loop")
+                webview.start(icon=icon if os.path.exists(icon) else None, debug=False, **kw)
+                log("window loop ended")
                 if app.busy() and app.job:
                     app.job.cancel.set()
                     for _ in range(30):
