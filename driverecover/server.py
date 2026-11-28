@@ -18,7 +18,7 @@ import time as _time
 
 from . import core, disks, drivecheck, evidence, freespace, report
 
-VERSION = "1.2.1"
+VERSION = "1.2.2"
 
 
 def _ui_dir():

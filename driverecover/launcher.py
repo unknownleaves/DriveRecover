@@ -182,7 +182,9 @@ def _main(argv=None):
             try:
                 log(f"opening native window (pywebview {getattr(webview, '__version__', '?')}, "
                     f"python {sys.version.split()[0]}, {_webview2_version()})")
-                icon = os.path.join(os.path.dirname(__file__), "ui", "icon.png")
+                # Windows (WinForms) needs a real .ico file - a PNG crashes System.Drawing.Icon
+                icon = os.path.join(os.path.dirname(__file__), "ui",
+                                    "icon.ico" if disks.SYSTEM == "windows" else "icon.png")
                 window = webview.create_window("DriveRecover", url, width=1280, height=840,
                                                min_size=(900, 600), background_color="#0E1116")
 
@@ -201,7 +203,10 @@ def _main(argv=None):
                     pass
                 kw = {"gui": "edgechromium"} if disks.SYSTEM == "windows" else {}
                 log("starting window loop")
-                webview.start(icon=icon if os.path.exists(icon) else None, debug=False, **kw)
+                try:
+                    webview.start(icon=icon if os.path.exists(icon) else None, debug=False, **kw)
+                except TypeError:  # older pywebview without the icon argument
+                    webview.start(debug=False, **kw)
                 log("window loop ended")
                 if app.busy() and app.job:
                     app.job.cancel.set()
