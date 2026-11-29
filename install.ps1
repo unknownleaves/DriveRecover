@@ -237,7 +237,7 @@ Write-Host '$AppName has been removed.'
     $size = [int]((Get-ChildItem $InstallDir -Recurse | Measure-Object Length -Sum).Sum / 1KB)
     $props = @{
         DisplayName     = $AppName
-        DisplayVersion  = '1.4.0'
+        DisplayVersion  = '1.5.0'
         Publisher       = 'DriveRecover'
         DisplayIcon     = $Icon
         InstallLocation = $InstallDir

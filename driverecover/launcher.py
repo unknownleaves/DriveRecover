@@ -187,6 +187,8 @@ def _main(argv=None):
         log("administrator rights declined/unavailable - continuing without them")
 
     app = App(demo=args.demo)
+    if not selftest or os.environ.get("DRIVERECOVER_UPDATE_FEED"):
+        app.updater.start_background()
     httpd, port = serve(app, args.port)
     url = f"http://127.0.0.1:{port}/#t={app.token}"
     log(f"server listening on 127.0.0.1:{port} (open {url} in a browser if no window appears)")
@@ -258,6 +260,13 @@ def _main(argv=None):
                     except Exception:
                         pass
                 app.on_focus = focus
+
+                def quit_app():
+                    try:
+                        window.destroy()
+                    except Exception:
+                        os._exit(0)
+                app.on_quit = quit_app
 
                 if selftest:
                     import threading

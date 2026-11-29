@@ -16,9 +16,9 @@ from importlib import resources
 
 import time as _time
 
-from . import condense, core, disks, drivecheck, evidence, freespace, report
+from . import condense, core, disks, drivecheck, evidence, freespace, report, updater as _updater
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 
 
 def _ui_dir():
@@ -64,6 +64,8 @@ class App:
         self.shred = {}       # volume id -> files to securely delete
         self.on_focus = None  # set by the launcher: bring the window to the front
         self.condense_scan = None
+        self.on_quit = None   # set by the launcher: close the window and exit
+        self.updater = _updater.Updater(VERSION)
         self.pinged = False
         self._disks = []
         self.disk_error = None
@@ -404,6 +406,40 @@ def do_condense_apply(app, body):
     return app.start("condense", {"source": "condense", "root": r["root"], "methods": methods}, run)
 
 
+# --------------------------------------------------------------------- updates
+def do_update(app):
+    u = app.updater
+    if not u.available():
+        raise ValueError("You already have the latest version.")
+    if not u.state()["can_install"]:
+        raise ValueError("Automatic install is only available on Windows. Download the new version from GitHub.")
+
+    def run(job, p, f):
+        try:
+            path, digest = u.download(p, job.cancel)
+        except InterruptedError:
+            raise core.Cancelled()
+        p({"phase": "install", "pct": 100})
+        import sys as _sys
+        print(f"update: installer started ({path}, sha256 {digest})", file=_sys.stderr, flush=True)
+        try:
+            from .launcher import log
+            log(f"update: installer started for {u.info['latest']} (sha256 {digest[:16]}...)")
+        except Exception:
+            pass
+        u.launch_installer(path)
+
+        def quit_soon():
+            time.sleep(1.5)
+            if app.on_quit:
+                app.on_quit()
+            else:
+                os._exit(0)
+        threading.Thread(target=quit_soon, daemon=True).start()
+        return {"installing": u.info["latest"]}
+    return app.start("update", {"source": "update", "version": u.info["latest"]}, run)
+
+
 # --------------------------------------------------------------------- HTTP
 def make_handler(app, port_ref):
     ui = _ui_dir()
@@ -458,7 +494,8 @@ def make_handler(app, port_ref):
             return {"version": VERSION, "system": disks.SYSTEM, "admin": disks.is_admin() or app.demo,
                     "demo": app.demo, "sources": app.all_sources(), "disk_error": app.disk_error,
                     "job": app.job.snapshot(10 ** 9) if app.job else None,
-                    "home": os.path.expanduser("~")}
+                    "home": os.path.expanduser("~"), "update": app.updater.state(),
+                    "reports": default_report_dir()}
 
         def do_POST(self):
             if not self._auth():
@@ -490,6 +527,21 @@ def make_handler(app, port_ref):
                     if ok:
                         threading.Timer(1.5, lambda: os._exit(0)).start()
                     return self._send(200, {"ok": ok})
+                if path == "/api/update/check":
+                    return self._send(200, app.updater.check())
+                if path == "/api/update/install":
+                    return self._send(200, do_update(app).snapshot())
+                if path == "/api/settings":
+                    if "auto_check" in body:
+                        app.updater.set_auto(body["auto_check"])
+                    return self._send(200, app.updater.state())
+                if path == "/api/open-url":
+                    url = body.get("url", "")
+                    if not url.startswith("https://github.com/"):
+                        raise ValueError("Only GitHub links can be opened.")
+                    import webbrowser
+                    webbrowser.open(url)
+                    return self._send(200, {"ok": True})
                 if path == "/api/condense/scan":
                     return self._send(200, do_condense_scan(app, body).snapshot())
                 if path == "/api/condense/apply":

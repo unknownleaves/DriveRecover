@@ -1,0 +1,19 @@
+# Changelog
+
+## 1.5.0
+- **Updates:** DriveRecover checks for new versions when it opens and every 6 hours. A banner offers **Update now**, and **Settings** (gear icon) shows your version, release notes and a "Check for updates" button.
+- Updates download the tested installer, verify its SHA-256 against GitHub, install silently and reopen the app.
+- Automatic checks can be turned off in Settings.
+
+## 1.4.0
+- **Condense** for folders and network shares (`\\SERVER\Share`): remove duplicates, shrink photos and videos, compress files in place (NTFS), and pack old folders into archives. Every change is verified and logged.
+
+## 1.3.0
+- Normal Windows installer (DriveRecover-Setup.exe), built and tested on Windows by GitHub before each release.
+- Opening DriveRecover again brings the open window to the front.
+
+## 1.2.0
+- **Clean free space:** overwrite deleted files' leftovers without touching your files, with optional secure delete and a report.
+
+## 1.1.0
+- Secure wipe: drive check (SMART, hidden area), proof files, verify every pass, and a printable wipe report.

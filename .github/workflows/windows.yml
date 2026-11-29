@@ -90,6 +90,43 @@ jobs:
           Start-Sleep 50
           Get-Process DriveRecover -ErrorAction SilentlyContinue | Stop-Process -Force
 
+      - name: "Test: in-app update downloads, verifies, installs and reopens the app"
+        run: |
+          New-Item -ItemType Directory -Force C:\upd | Out-Null
+          Copy-Item dist\DriveRecover-Setup.exe C:\upd\
+          $f = Get-Item C:\upd\DriveRecover-Setup.exe
+          $sha = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower()
+          @{ tag_name = "v9.9.9"; html_url = "https://github.com/unknownleaves/driverecover"; body = "test release";
+             assets = @(@{ name = "DriveRecover-Setup.exe"; size = $f.Length; digest = "sha256:$sha";
+                           browser_download_url = "http://127.0.0.1:8765/DriveRecover-Setup.exe" }) } |
+            ConvertTo-Json -Depth 4 | Set-Content C:\upd\latest.json
+          $srv = Start-Process python -ArgumentList "-m", "http.server", "8765", "--directory", "C:\upd" -PassThru -WindowStyle Hidden
+          Start-Sleep 2
+          $log = "$env:TEMP\DriveRecover.log"; Remove-Item $log -ErrorAction SilentlyContinue
+          $env:DRIVERECOVER_UPDATE_FEED = "http://127.0.0.1:8765/latest.json"
+          $env:DRIVERECOVER_FAKE_VERSION = "1.0.0"
+          Start-Process "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\DriveRecover.lnk"
+          for ($i = 0; $i -lt 120; $i++) { Start-Sleep 1; if ((Test-Path $log) -and (Select-String -Path $log -Pattern "server listening" -Quiet)) { break } }
+          Start-Sleep 3
+          $inst = Get-Content "$env:LOCALAPPDATA\DriveRecover\instance.json" | ConvertFrom-Json
+          $h = @{ "X-Token" = $inst.token }; $base = "http://127.0.0.1:$($inst.port)"
+          $c = Invoke-RestMethod -Method Post -Uri "$base/api/update/check" -Headers $h -Body "{}" -ContentType "application/json"
+          "update check: current $($c.current), latest $($c.info.latest), available $($c.available)"
+          if (-not $c.available) { throw "update not detected" }
+          Invoke-RestMethod -Method Post -Uri "$base/api/update/install" -Headers $h -Body "{}" -ContentType "application/json" | Out-Null
+          $ok = $false
+          for ($i = 0; $i -lt 240; $i++) {
+            Start-Sleep 1
+            $t = Get-Content $log -Raw -ErrorAction SilentlyContinue
+            if ($t -match "update: installer started" -and ([regex]::Matches($t, "\bstart v")).Count -ge 2) { $ok = $true; break }
+          }
+          Start-Sleep 3
+          Get-Content $log
+          Get-Process DriveRecover -ErrorAction SilentlyContinue | Stop-Process -Force
+          Stop-Process $srv -ErrorAction SilentlyContinue
+          if (-not $ok) { throw "the app did not update and reopen" }
+          "UPDATE TEST PASSED"
+
       - name: "Test 4: uninstall removes everything"
         run: |
           $u = Get-ChildItem "$env:LOCALAPPDATA\Programs\DriveRecover" -Filter "unins*.exe" | Select-Object -First 1
@@ -111,7 +148,11 @@ jobs:
           $tag = "v$env:DR_VERSION"
           gh release view $tag 2>$null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag dist\DriveRecover-Setup.exe --title "DriveRecover $env:DR_VERSION" --notes "Download DriveRecover-Setup.exe and double-click it. Windows 10/11, 64-bit. The app asks for administrator rights when it opens (needed to read and wipe drives)." --latest
+            $sec = ((Get-Content CHANGELOG.md -Raw) -split "(?m)^## ") | Where-Object { $_ -match "^$([regex]::Escape($env:DR_VERSION))\s" } | Select-Object -First 1
+            $body = if ($sec) { ($sec -split "`n", 2)[1].Trim() } else { "" }
+            $body += "`n`n---`nDownload **DriveRecover-Setup.exe** and double-click it (Windows 10/11, 64-bit). Already installed? DriveRecover offers this update itself."
+            Set-Content -Path notes.md -Value $body -Encoding UTF8
+            gh release create $tag dist\DriveRecover-Setup.exe --title "DriveRecover $env:DR_VERSION" --notes-file notes.md --latest
           } else {
             gh release upload $tag dist\DriveRecover-Setup.exe --clobber
           }

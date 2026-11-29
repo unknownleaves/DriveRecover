@@ -16,6 +16,7 @@
   --mono:"Cascadia Mono",Consolas,"JetBrains Mono","SF Mono",Menlo,ui-monospace,monospace;
 }
 *{box-sizing:border-box}
+a{color:#5EEAD4}a:hover{color:#99F6E4}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:14px/1.45 var(--sans)}
 button,input,select{font:inherit;color:inherit}
 select.input{background:var(--bg);color:var(--text)}
@@ -123,6 +124,10 @@ label.check input{width:18px;height:18px;margin:1px 0 0;accent-color:#F87171}
       <button data-page="wipe" class="danger">Secure wipe</button>
     </nav>
     <div class="hstatus" id="hstatus"></div>
+    <button class="chip" id="gosettings" aria-label="Settings" title="Settings" style="padding:6px 8px;position:relative">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+      <span id="updot" style="display:none;position:absolute;top:2px;right:2px;width:9px;height:9px;border-radius:50%;background:#2DD4BF"></span>
+    </button>
   </header>
   <div class="body">
     <aside aria-label="Drives">
@@ -188,7 +193,7 @@ const label = (d) => (S.system === "windows" && d.number != null && !d.image ? "
 // ------------------------------------------------------------------ render
 function renderChrome(){
   document.querySelectorAll("nav button").forEach(b => b.setAttribute("aria-current", b.dataset.page === S.page ? "page" : "false"));
-  $("#hstatus").innerHTML = S.page === "condense"
+  $("#hstatus").innerHTML = S.page === "settings" ? "" : S.page === "condense"
     ? `${icon("shield", "#2DD4BF", 16)} Verified before anything is replaced`
     : S.page === "free"
     ? `${icon("shield", "#2DD4BF", 16)} Your existing files are never touched`
@@ -198,6 +203,15 @@ function renderChrome(){
   $("#banner").innerHTML = S.demo
     ? `<div class="banner">${icon("info", "#FCD34D", 18)} Demo mode: these are practice drives stored as files. No real disk is touched.</div>`
     : (!S.admin ? `<div class="banner">${icon("warn", "#FCD34D", 18)} DriveRecover isn't running as administrator, so it can't read or wipe drives. Disk image files still work.<button class="btn" id="elev">Restart as administrator</button></div>` : "");
+  const u = S.update || {};
+  $("#updot").style.display = u.available ? "block" : "none";
+  if (u.available && S.page !== "settings" && S.dismissed !== (u.info || {}).latest && !S.demo && S.admin){
+    $("#banner").innerHTML = `<div class="banner" style="background:#0F2A27;border-color:#1F5F57;color:#CCFBF1">${icon("info", "#5EEAD4", 18)} DriveRecover ${esc(u.info.latest)} is available — you have ${esc(u.current)}.
+      <button class="btn" id="bnotes" style="margin-left:auto;height:34px">What's new</button><button class="btn primary" id="bupdate" style="height:34px">Update now</button><button class="btn" id="blater" style="height:34px">Later</button></div>`;
+    $("#bnotes").onclick = () => { S.page = "settings"; render(); };
+    $("#blater").onclick = () => { S.dismissed = u.info.latest; render(); };
+    $("#bupdate").onclick = () => { S.page = "settings"; render(); if (u.can_install) startUpdate(); else act(() => api("/api/open-url", {url: u.info.page})); };
+  }
   const eb = $("#elev"); if (eb) eb.onclick = () => act(async () => { const r = await api("/api/elevate", {}); if (!r.ok) toast("Couldn't get administrator rights."); else document.body.innerHTML = '<div class="empty">Restarting as administrator… you can close this window.</div>'; });
 
   $("#drives").innerHTML = S.sources.length ? S.sources.map(d => `
@@ -340,6 +354,48 @@ function pageImage(d){
     <div class="field"><input class="input mono" id="dest" value="${esc(S.dest)}" placeholder="${S.system === "windows" ? "D:\\drive.img" : "/media/backup/drive.img"}" spellcheck="false"><button class="btn" id="browsedest">Browse…</button></div>
     <div class="row"><button class="btn primary" id="goimg">Create image</button></div></section>`;
   return html;
+}
+
+// --------------------------------------------------------------- settings
+function fmtDate(t){ if (!t) return "never"; const d = new Date(typeof t === "number" ? t * 1000 : t); return d.toLocaleString(); }
+function notesHtml(n){ return esc(n || "").replace(/^### (.*)$/gm, "<strong>$1</strong>").replace(/^## (.*)$/gm, "<strong>$1</strong>").replace(/^[-*] /gm, "• ").replace(/\n/g, "<br>"); }
+function updateCard(){
+  const u = S.update || {};
+  const i = u.info || {};
+  const j = S.job && S.job.kind === "update" ? S.job : null;
+  let h = `<section class="card" aria-label="Updates" style="display:flex;flex-direction:column;gap:12px"><h2>Updates</h2>
+    <table style="font-size:13px"><tbody>
+      <tr><td class="muted" style="width:40%">Installed version</td><td class="mono">${esc(u.current || "")}</td></tr>
+      <tr><td class="muted">Latest version</td><td class="mono">${esc(i.latest || "unknown")}${u.available ? ' <span class="pill ok">update available</span>' : (i.latest ? ' <span class="pill" style="background:#1C232D;color:#9AA4B2">up to date</span>' : "")}</td></tr>
+      <tr><td class="muted">Last checked</td><td>${fmtDate(i.checked)}</td></tr>
+    </tbody></table>`;
+  if (u.error) h += `<div class="note warn" style="padding:10px 12px">${icon("warn", "#FCD34D", 18)}<div>${esc(u.error)}</div></div>`;
+  if (j && j.state === "running"){
+    const p = j.progress || {};
+    h += p.phase === "install" ? `<div class="note good">${icon("check", "#5EEAD4", 20)}<div><strong>Installing ${esc(j.meta.version)}…</strong> DriveRecover will close and reopen on the new version.</div></div>`
+      : `<div><div class="row between"><strong>Downloading ${esc(j.meta.version)}… ${(p.pct || 0).toFixed(0)}%</strong><span class="mono muted" style="font-size:12px">${human(p.done || 0)} / ${human(p.total || 0)}</span></div>
+         <div class="bar" style="margin-top:8px" role="progressbar" aria-valuenow="${(p.pct || 0).toFixed(0)}" aria-valuemin="0" aria-valuemax="100" aria-label="Download progress"><div style="width:${p.pct || 0}%"></div></div>
+         <div class="row" style="margin-top:10px"><button class="btn" id="cancel">Cancel</button></div></div>`;
+  } else if (j && j.state === "done"){
+    h += `<div class="note good">${icon("check", "#5EEAD4", 20)}<div><strong>Installing ${esc(j.meta.version)}…</strong> DriveRecover will close and reopen on the new version.</div></div>`;
+  } else {
+    if (j && j.state === "error") h += `<div class="note bad" style="padding:10px 12px">${icon("x", "#FCA5A5", 18)}<div>${esc(j.error)}</div></div>`;
+    h += `<div class="row">${u.available ? (u.can_install ? `<button class="btn primary" id="updnow" ${running() ? "disabled" : ""}>Update to ${esc(i.latest)}</button>` : `<button class="btn primary" id="updpage">Download ${esc(i.latest)} from GitHub</button>`) : ""}
+      <button class="btn" id="updcheck">Check for updates</button></div>
+      ${u.available && running() ? `<p class="muted" style="margin:0;font-size:13px">Finish or cancel the current task first.</p>` : ""}`;
+  }
+  if (u.available && i.notes) h += `<details ${S.page === "settings" ? "open" : ""}><summary style="cursor:pointer">What's new in ${esc(i.latest)}</summary><div style="font-size:13px;color:#B6C2CF;margin-top:8px;line-height:1.6">${notesHtml(i.notes)}</div></details>`;
+  h += `<label class="check"><input type="checkbox" id="autocheck" ${u.auto_check !== false ? "checked" : ""}> Check for updates automatically (when DriveRecover opens, and every 6 hours)</label></section>`;
+  return h;
+}
+function pageSettings(){
+  return `<div><h1>Settings</h1></div>${updateCard()}
+    <section class="card" aria-label="About" style="display:flex;flex-direction:column;gap:8px"><h2>About</h2>
+      <table style="font-size:13px"><tbody>
+        <tr><td class="muted" style="width:40%">Reports and logs</td><td class="mono" style="font-size:12px">${esc(S.reports || "")}</td></tr>
+        <tr><td class="muted">Source code and releases</td><td><a href="#" id="ghlink">github.com/unknownleaves/driverecover</a></td></tr>
+      </tbody></table>
+      <div class="row"><button class="btn" id="openreportsdir">Open reports folder</button></div></section>`;
 }
 
 // --------------------------------------------------------------- condense
@@ -581,6 +637,7 @@ function render(){
   const m = $("#main");
   const keep = document.activeElement && document.activeElement.id;
   const caret = keep && document.activeElement.selectionStart;
+  if (S.page === "settings"){ m.innerHTML = `<div class="wrap">${pageSettings()}</div>`; bind(); return; }
   if (S.page === "condense"){ m.innerHTML = `<div class="wrap">${pageCondense()}</div>`; bind(); if (keep){ const el = document.getElementById(keep); if (el){ el.focus(); try { if (caret != null) el.setSelectionRange(caret, caret); } catch(e){} } } return; }
   if (!d){ m.innerHTML = `<div class="empty">${icon("HDD", "#9AA4B2", 40)}<div>Select a drive on the left, or open a disk image.</div></div>`; return; }
   if (d.ssd && (!d.image || d.demo) && S.page === "wipe" && !S.eraseHelp[d.id]){
@@ -671,6 +728,12 @@ function bind(){
   }));
   on("openlog", () => act(() => api("/api/open-file", {path: S.job.result.log})));
   on("cagain", () => { S.job = null; render(); });
+  on("updcheck", () => act(async () => { S.update = await api("/api/update/check", {}); render(); }));
+  on("updnow", () => startUpdate());
+  on("updpage", () => act(() => api("/api/open-url", {url: S.update.info.page})));
+  on("autocheck", e => act(async () => { S.update = await api("/api/settings", {auto_check: e.target.checked}); render(); }), "change");
+  on("ghlink", e => { e.preventDefault(); act(() => api("/api/open-url", {url: "https://github.com/unknownleaves/driverecover"})); });
+  on("openreportsdir", () => act(() => api("/api/open-folder", {path: S.reports})));
   on("openreport", () => act(() => api("/api/open-file", {path: S.job.result.report})));
   on("openreports", () => act(() => api("/api/open-folder", {path: S.job.result.report.replace(/[\\/][^\\/]*$/, "")})));
   on("ssdack", e => { S.ssdAck = e.target.checked; render(); }, "change");
@@ -680,6 +743,13 @@ function bind(){
     S.job = await api("/api/wipe", {source: d.id, passes: n, verify: S.verify || S.verifyEach, verify_each: S.verifyEach,
       final_zero: S.finalZero, remove_hpa: S.removeHpa, confirm: S.confirm}); S.confirm = ""; render(); poll();
   }));
+}
+
+function startUpdate(){
+  return act(async () => {
+    if (running() && S.job.kind !== "update") throw new Error("Finish or cancel the current task first.");
+    S.job = await api("/api/update/install", {}); render(); poll();
+  });
 }
 
 let polling = false;
@@ -702,12 +772,16 @@ async function poll(){
 }
 
 function apply(st){
+  S.update = st.update; S.reports = st.reports;
   S.sources = st.sources; S.admin = st.admin; S.system = st.system; S.demo = st.demo; S.diskError = st.disk_error;
   if (!S.sel || !cur()){ const first = S.sources.find(d => !d.system) || S.sources[0]; S.sel = first ? first.id : null; }
 }
 async function refresh(post){ const st = post ? await api("/api/refresh", {}) : await api("/api/state"); apply(st); if (st.job && !S.job){ S.job = st.job; } render(); if (running()) poll(); }
 
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => { S.page = b.dataset.page; S.confirm = ""; render(); });
+$("#gosettings").onclick = () => { S.page = "settings"; render(); };
+setTimeout(() => api("/api/state").then(st => { S.update = st.update; render(); }).catch(() => {}), 6000);
+setInterval(() => { if (!running()) api("/api/state").then(st => { const had = S.update && S.update.available; S.update = st.update; if (!had && S.update.available) render(); else { const d = $("#updot"); if (d) d.style.display = S.update.available ? "block" : "none"; } }).catch(() => {}); }, 60000);
 $("#refresh").onclick = () => act(() => { S.volumes = null; return refresh(true); });
 $("#openimg").onclick = () => act(async () => {
   if (running()) throw new Error("Wait for the current task to finish, or cancel it.");

@@ -26,7 +26,8 @@ SolidCompression=yes
 WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-CloseApplications=yes
+CloseApplications=force
+RestartApplications=no
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"
@@ -49,12 +50,19 @@ Name: "{userdesktop}\DriveRecover"; Filename: "{app}\app\DriveRecover.exe"; Work
 [Run]
 ; shellexec lets Windows show the administrator prompt the app needs
 Filename: "{app}\app\DriveRecover.exe"; WorkingDir: "{app}\app"; Description: "Open DriveRecover"; Flags: nowait postinstall skipifsilent shellexec
+; after an in-app update (/UPDATE=1), reopen DriveRecover automatically
+Filename: "{app}\app\DriveRecover.exe"; WorkingDir: "{app}\app"; Flags: nowait shellexec; Check: IsUpdate
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
 Type: filesandordirs; Name: "{localappdata}\DriveRecover"
 
 [Code]
+function IsUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:UPDATE|0}') = '1';
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssInstall then
