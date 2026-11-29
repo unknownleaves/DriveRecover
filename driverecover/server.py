@@ -18,7 +18,7 @@ import time as _time
 
 from . import condense, core, disks, drivecheck, evidence, freespace, report, updater as _updater
 
-VERSION = "1.8.1"
+VERSION = "1.9.0"
 
 
 def _ui_dir():
@@ -64,6 +64,7 @@ class App:
         self.shred = {}       # volume id -> files to securely delete
         self.on_focus = None  # set by the launcher: bring the window to the front
         self.condense_scan = None
+        self.space = None
         self.on_quit = None   # set by the launcher: close the window and exit
         self.initial = None   # page/drive to reopen on after "Allow access"
         self.updater = _updater.Updater(VERSION)
@@ -355,7 +356,7 @@ def do_freespace(app, body):
 
 # --------------------------------------------------------------------- condense
 def _condense_summary(r):
-    out = {k: v for k, v in r.items() if k != "methods"}
+    out = {k: v for k, v in r.items() if k not in ("methods", "_space")}
     out["methods"] = {}
     for k, v in r["methods"].items():
         out["methods"][k] = {x: y for x, y in v.items() if x != "items"}
@@ -395,8 +396,27 @@ def do_condense_scan(app, body):
             raise _share_error(e, root)
         r["options"] = opts
         app.condense_scan = r
-        return _condense_summary(r)
+        app.space = r.get("_space")
+        out = _condense_summary(r)
+        if app.space:
+            out["space"] = app.space.node()
+        return out
     return app.start("condense-scan", {"source": "condense", "root": root}, run)
+
+
+def do_space(app, body):
+    root = condense.resolve_path(body.get("root") or "")
+    if not root:
+        raise ValueError("Enter the folder or network path first.")
+
+    def run(job, p, f):
+        try:
+            idx = condense.space_usage(root, progress=p, cancel=job.cancel)
+        except (OSError, FileNotFoundError) as e:
+            raise _share_error(e, root)
+        app.space = idx
+        return idx.node()
+    return app.start("space", {"source": "condense", "root": root}, run)
 
 
 def do_condense_apply(app, body):
@@ -582,6 +602,12 @@ def make_handler(app, port_ref):
                     return self._send(200, do_condense_scan(app, body).snapshot())
                 if path == "/api/condense/apply":
                     return self._send(200, do_condense_apply(app, body).snapshot())
+                if path == "/api/condense/space":
+                    return self._send(200, do_space(app, body).snapshot())
+                if path == "/api/condense/space/node":
+                    if not app.space:
+                        raise ValueError("Run Space usage first.")
+                    return self._send(200, app.space.node(body.get("path")))
                 if path == "/api/condense/skip":
                     condense.SKIP.set()
                     return self._send(200, {"ok": True})

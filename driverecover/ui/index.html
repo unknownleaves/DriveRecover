@@ -426,13 +426,40 @@ const CMETH = {
   compress: {t: "Compress in place", d: "Lossless NTFS compression — files open normally. Little effect on photos and videos (already compressed)."},
   archives: {t: "Pack old folders into .zip", d: "Top-level folders untouched for a long time. Little effect on photos and videos."}
 };
+function spaceCard(){
+  const n = S.space;
+  if (!n) return "";
+  const max = Math.max(1, ...n.children.map(c => c.size), n.direct);
+  const pct = (b) => n.size ? (b / n.size * 100) : 0;
+  const row = (name, size, files, path, isFolder) => `<tr>
+      <td style="width:28%">${isFolder ? `<button class="chip" data-spgo="${esc(path)}" style="border:0;padding:4px 6px;text-align:left;color:#E6EDF3">${icon("folder", "#9AA4B2", 15)} ${esc(name)}</button>` : `<span style="padding:4px 6px;display:inline-block;color:#9AA4B2">${esc(name)}</span>`}</td>
+      <td style="width:30%;min-width:140px"><div class="bar" style="height:8px;width:100%"><div style="width:${Math.max(0.5, size / max * 100)}%;background:${isFolder ? "#2DD4BF" : "#5B6472"}"></div></div></td>
+      <td class="mono" style="text-align:right;white-space:nowrap">${human(size)}</td>
+      <td class="muted" style="text-align:right;white-space:nowrap">${pct(size).toFixed(1)}%</td>
+      <td class="muted" style="text-align:right;white-space:nowrap">${files != null ? files.toLocaleString() + " files" : ""}</td>
+      <td style="white-space:nowrap">${isFolder ? `<button class="chip" data-spcond="${esc(path)}" title="Point Condense at this folder">Condense</button> <button class="chip" data-spopen="${esc(path)}" aria-label="Open ${esc(name)} in File Explorer">Open</button>` : ""}</td></tr>`;
+  return `<section class="card" aria-label="Space usage" style="display:flex;flex-direction:column;gap:12px">
+    <div class="row between"><h2>Where the space goes</h2><span class="muted" style="font-size:13px">${human(n.size)} in ${n.files.toLocaleString()} files${n.path !== n.root ? ` · ${(n.size / Math.max(1, n.total) * 100).toFixed(1)}% of ${human(n.total)}` : ""}</span></div>
+    <nav aria-label="Folder path" class="row" style="gap:4px;font-size:13px">${n.crumbs.map((c, i) => i === n.crumbs.length - 1 ? `<strong class="mono">${esc(c.name)}</strong>` : `<button class="chip" data-spgo="${esc(c.path)}" style="padding:3px 8px">${esc(c.name)}</button><span class="muted">›</span>`).join("")}</nav>
+    ${n.children.length || n.direct ? `<div class="tablebox" style="max-height:420px"><table style="font-size:13px"><thead><tr><th>Folder</th><th></th><th style="text-align:right">Size</th><th style="text-align:right">Share</th><th style="text-align:right">Files</th><th></th></tr></thead><tbody>
+      ${n.children.map(c => row(c.name, c.size, c.files, c.path, true)).join("")}
+      ${n.direct ? row("Files directly in this folder", n.direct, null, n.path, false) : ""}
+      ${n.more_children ? `<tr><td colspan="6" class="muted">+ ${n.more_children} smaller folders</td></tr>` : ""}
+    </tbody></table></div>` : `<p class="muted" style="margin:0">This folder is empty.</p>`}
+    ${n.largest.length ? `<details ${S.spLargestOpen ? "open" : ""} id="splargest"><summary style="cursor:pointer">Largest files here${n.path !== n.root ? " (including subfolders)" : ""}</summary>
+      <table style="font-size:12px;margin-top:8px"><tbody>${n.largest.map(f => `<tr><td class="mono" style="word-break:break-all">${esc(f.name)}<div class="muted">${esc(f.folder)}</div></td><td class="mono" style="text-align:right;white-space:nowrap">${human(f.size)}</td><td><button class="chip" data-spopen="${esc(f.folder)}">Open folder</button></td></tr>`).join("")}</tbody></table></details>` : ""}
+  </section>`;
+}
 function pageCondense(){
   if (!S.netf && !S.netfLoading){ S.netfLoading = true; api("/api/network-folders", {}).then(r => { S.netf = r; render(); }).catch(() => { S.netf = {folders: [], recent: []}; }); }
-  const j = S.job && (S.job.kind === "condense" || S.job.kind === "condense-scan") ? S.job : null;
+  const j = S.job && (S.job.kind === "condense" || S.job.kind === "condense-scan" || S.job.kind === "space") ? S.job : null;
   const c = S.cond;
   let html = `<div><h1>Condense</h1><p class="muted" style="margin:8px 0 0;max-width:780px">Frees up space on a folder or network share — for example your server at <span class="mono">\\\\SERVER\\Share</span>. Every change is verified before the original is replaced, file dates are kept, and everything is written to a log.</p></div>`;
   if (j && j.state === "running"){
     const p = j.progress || {};
+    if (j.kind === "space"){
+      return html + `<div class="card" style="display:flex;flex-direction:column;gap:12px"><strong>Measuring folders… ${(p.files || 0).toLocaleString()} files (${human(p.bytes || 0)})</strong><div class="mono muted" style="font-size:12px">${esc(j.meta.root)}</div><div class="row"><button class="btn" id="cancel">Cancel</button></div></div>`;
+    }
     if (j.kind === "condense-scan"){
       const what = p.phase === "listing" ? `Listing files… ${(p.files || 0).toLocaleString()} found (${human(p.bytes || 0)})` : p.phase === "duplicates" ? `Checking for duplicates… ${p.done || 0}/${p.total || 0}` : p.phase === "photos" ? "Measuring photo savings on a sample…" : p.phase === "videos" ? `Reading videos… ${p.done || 0}/${p.total || 0}` : p.phase === "video-test" ? `Test-encoding short clips to measure real video savings… ${p.done || 0}/${p.total || 0}` : "Scanning…";
       return html + `<div class="card" style="display:flex;flex-direction:column;gap:12px"><strong>${esc(what)}</strong><div class="mono muted" style="font-size:12px">${esc(j.meta.root)}</div><div class="row"><button class="btn" id="cancel">Cancel</button></div></div>`;
@@ -464,11 +491,11 @@ function pageCondense(){
     }
     html += `<div class="note bad">${icon("x", "#FCA5A5", 22)}<div>${esc(j.error)}</div></div>`;
   }
-  const scanErr = j && j.kind === "condense-scan" && j.state === "error" ? j.error : "";
+  const scanErr = j && (j.kind === "condense-scan" || j.kind === "space") && j.state === "error" ? j.error : "";
   html += `<section class="card" aria-label="Folder" style="display:flex;flex-direction:column;gap:12px">
     <label for="croot" class="muted" style="font-size:13px">Folder or network path</label>
     ${S.netf && (S.netf.folders.length || S.netf.recent.length) ? `<div class="chips" aria-label="Your network folders">${S.netf.folders.map(f => `<button class="chip" data-root="${esc(f.path)}" title="${esc(f.path)}">${icon("folder", "currentColor", 14)} ${esc(f.label)} <span class="mono" style="opacity:.7">${esc(f.path)}</span></button>`).join("")}${S.netf.recent.filter(r => !S.netf.folders.some(f => f.path.toLowerCase() === r.toLowerCase())).map(r => `<button class="chip" data-root="${esc(r)}" title="Used before">${esc(r)}</button>`).join("")}</div>` : ""}
-    <div class="field"><input class="input mono" id="croot" value="${esc(S.croot)}" placeholder="\\\\SERVER\\Share\\Photos" spellcheck="false"><button class="btn" id="cbrowse">Browse…</button><button class="btn primary" id="cscan">Scan</button></div>
+    <div class="field"><input class="input mono" id="croot" value="${esc(S.croot)}" placeholder="\\\\SERVER\\Share\\Photos" spellcheck="false"><button class="btn" id="cbrowse">Browse…</button><button class="btn" id="cspace" title="See which folders and files take the most space (quick)">Space usage</button><button class="btn primary" id="cscan">Scan</button></div>
     <div class="row" style="gap:18px;font-size:13px">
       <label>Photo quality <select id="cpp" class="input" style="height:34px;min-width:0;flex:none">${Object.entries({high: "High (looks identical)", balanced: "Balanced (max 4096 px)", small: "Smallest (max 3000 px)"}).map(([k, v]) => `<option value="${k}" ${S.cpp === k ? "selected" : ""}>${v}</option>`).join("")}</select></label>
       <label>Video quality <select id="cvp" class="input" style="height:34px;min-width:0;flex:none">${Object.entries({high: "High", balanced: "Balanced", small: "Smallest"}).map(([k, v]) => `<option value="${k}" ${S.cvp === k ? "selected" : ""}>${v}</option>`).join("")}</select></label>
@@ -481,6 +508,7 @@ function pageCondense(){
     ${scanErr ? `<div class="note bad" style="padding:10px 12px">${icon("x", "#FCA5A5", 18)}<div>${esc(scanErr)}</div></div>` : ""}
     ${scanErr && /Access denied/.test(scanErr) ? `<div class="field"><input class="input" id="cuser" placeholder="Username (e.g. SERVER\\you)" autocomplete="off"><input class="input" id="cpass" type="password" placeholder="Password" autocomplete="off"><button class="btn" id="cconnect">Connect</button></div>` : ""}
   </section>`;
+  html += spaceCard();
   if (c){
     const M = c.methods;
     if (M.videos.matrix && M.videos.matrix[S.cvc] && M.videos.matrix[S.cvc][S.cvp]){ M.videos.estimate = M.videos.matrix[S.cvc][S.cvp].estimate; M.videos.worth = M.videos.matrix[S.cvc][S.cvp].count; }
@@ -769,7 +797,7 @@ function bind(){
     S.shred[S.vol] = []; render(); poll();
   }));
   on("croot", e => S.croot = e.target.value, "input");
-  document.querySelectorAll("[data-root]").forEach(b => b.onclick = () => { S.croot = b.dataset.root; S.cond = null; render(); });
+  document.querySelectorAll("[data-root]").forEach(b => b.onclick = () => { S.croot = b.dataset.root; S.cond = null; S.space = null; render(); });
   on("cpp", e => { S.cpp = e.target.value; S.cond = null; render(); }, "change");
   on("cvp", e => { S.cvp = e.target.value; render(); }, "change");
   on("cvc", e => { S.cvc = e.target.value; render(); }, "change");
@@ -788,6 +816,11 @@ function bind(){
     if (!confirm(`Condense ${S.cond.root} now?\n\n` + methods.map(k => "• " + CMETH[k].t).join("\n") + (lossy ? "\n\nShrunk photos and videos replace the originals — this can't be undone." : ""))) return;
     S.job = await api("/api/condense/apply", {methods, video_codec: S.cvc, video_preset: S.cvp, photo_preset: S.cpp}); S.cond = null; render(); poll();
   }));
+  on("cspace", () => act(async () => { S.space = null; S.job = await api("/api/condense/space", {root: S.croot}); render(); poll(); }));
+  document.querySelectorAll("[data-spgo]").forEach(b => b.onclick = () => act(async () => { S.space = await api("/api/condense/space/node", {path: b.dataset.spgo}); render(); }));
+  document.querySelectorAll("[data-spopen]").forEach(b => b.onclick = () => act(() => api("/api/open-folder", {path: b.dataset.spopen})));
+  document.querySelectorAll("[data-spcond]").forEach(b => b.onclick = () => { S.croot = b.dataset.spcond; S.cond = null; render(); window.scrollTo(0, 0); toast("Condense now points at " + b.dataset.spcond + " — click Scan."); });
+  const spl = document.getElementById("splargest"); if (spl) spl.ontoggle = () => { S.spLargestOpen = spl.open; };
   on("cskip", () => act(async () => { await api("/api/condense/skip", {}); toast("Skipping this video — the original is kept."); }));
   on("openlog", () => act(() => api("/api/open-file", {path: S.job.result.log})));
   on("cagain", () => { S.job = null; render(); });
@@ -831,8 +864,10 @@ async function poll(){
       if (j.files && j.files.length) S.files.push(...j.files);
       S.job = j;
       if (j.kind === "analyze" && j.state === "done") S.analyses[j.meta.source] = j.result;
+      if (j.kind === "space" && j.state === "done") S.space = j.result;
       if (j.kind === "condense-scan" && j.state === "done"){
         S.cond = j.result;
+        if (j.result.space) S.space = j.result.space;
         const VX = (S.cond.methods.videos || {}).matrix;
         if (VX && !VX[S.cvc][S.cvp].estimate){
           // the chosen setting saves nothing: pick the highest-quality setting that does

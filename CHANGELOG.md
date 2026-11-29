@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.9.0
+- **Condense - Space usage:** see which folders take the most space (each total includes all its subfolders), drill into any folder, and see the largest files. **Condense** on a folder points Condense at it; **Open** shows it in File Explorer. Quick: it only lists files. A full Scan shows it too.
+
 ## 1.8.1
 - **Condense:** only videos larger than **1.5 GB** are shrunk by default. Smaller videos are left as they are. Change the limit with **Only videos larger than** (it's remembered).
 

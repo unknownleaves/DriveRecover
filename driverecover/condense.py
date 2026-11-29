@@ -518,6 +518,7 @@ def scan(root, archive_months=24, photo_preset="high", video_preset="high", vide
         raise FileNotFoundError(root)
     t0 = time.time()
     files = walk(root, cancel, progress)
+    space = SpaceIndex(root, files)
     total_bytes = sum(s for _, s, _ in files)
     res = {"root": root, "files": len(files), "bytes": total_bytes, "methods": {}, "started": t0}
 
@@ -654,7 +655,68 @@ def scan(root, archive_months=24, photo_preset="high", video_preset="high", vide
                                   "estimate": sum(f["estimate"] for f in worth), "items": worth,
                                   "months": archive_months}
     res["seconds"] = time.time() - t0
+    res["_space"] = space
     return res
+
+
+# --------------------------------------------------------------------- space usage
+class SpaceIndex:
+    """Folder sizes including all subfolders, for the 'where does the space go' view."""
+
+    def __init__(self, root, files):
+        self.root = os.path.normpath(root)
+        self.files = files                      # (path, size, mtime)
+        self.size = defaultdict(int)            # folder -> bytes incl. subfolders
+        self.count = defaultdict(int)           # folder -> files incl. subfolders
+        self.direct = defaultdict(int)          # folder -> bytes of files directly inside
+        self.children = defaultdict(set)
+        for p, s, m in files:
+            d = os.path.dirname(p)
+            self.direct[d] += s
+            while True:
+                self.size[d] += s
+                self.count[d] += 1
+                if os.path.normcase(d) == os.path.normcase(self.root) or len(d) <= len(self.root):
+                    break
+                parent = os.path.dirname(d)
+                if parent == d:
+                    break
+                self.children[parent].add(d)
+                d = parent
+        self.total = sum(s for _, s, _ in files)
+        self.size[self.root] = self.total
+        self.count[self.root] = len(files)
+
+    def node(self, path=None, limit=200, top_files=15):
+        path = os.path.normpath(path or self.root)
+        kids = sorted(self.children.get(path, ()), key=lambda c: -self.size[c])
+        prefix = path.rstrip("\\/") + os.sep
+        inside = [f for f in self.files if f[0].startswith(prefix)] if path != self.root else self.files
+        largest = sorted(inside, key=lambda f: -f[1])[:top_files]
+        crumbs, d = [], path
+        while True:
+            crumbs.append({"path": d, "name": os.path.basename(d.rstrip("\\/")) or d})
+            if os.path.normcase(d) == os.path.normcase(self.root) or len(d) <= len(self.root):
+                break
+            d = os.path.dirname(d)
+        return {"path": path, "root": self.root, "size": self.size[path], "files": self.count[path],
+                "total": self.total, "direct": self.direct.get(path, 0),
+                "crumbs": list(reversed(crumbs)),
+                "children": [{"path": c, "name": os.path.basename(c), "size": self.size[c],
+                              "files": self.count[c]} for c in kids[:limit]],
+                "more_children": max(0, len(kids) - limit),
+                "largest": [{"path": p, "name": os.path.basename(p), "size": s, "folder": os.path.dirname(p),
+                             "modified": m} for p, s, m in largest]}
+
+
+def space_usage(root, progress=None, cancel=None):
+    cancel = cancel or threading.Event()
+    progress = progress or (lambda d: None)
+    root = resolve_path(root)
+    if not os.path.isdir(root):
+        os.listdir(root)
+        raise FileNotFoundError(root)
+    return SpaceIndex(root, walk(root, cancel, progress))
 
 
 # --------------------------------------------------------------------- apply

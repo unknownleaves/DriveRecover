@@ -35,6 +35,11 @@ for p in glob.glob(J("Photos", "**", "*.jpg"), recursive=True) + [J("Videos", "V
     os.utime(p, (1690000000, 1690000000))
 ctime_before = os.stat(J("Photos", "2023", "IMG_1.jpg")).st_ctime
 
+sp = condense.space_usage(use).node()
+assert sp["files"] > 0 and sum(c["size"] for c in sp["children"]) + sp["direct"] == sp["size"], "space usage sizes don't add up"
+top = sp["children"][0]
+assert top["name"] in ("Videos", "Photos"), top
+print(f"space usage: {len(sp['children'])} folders, biggest {top['name']} {human(top['size'])}, largest file {sp['largest'][0]['name']}: OK")
 r0 = condense.scan(use, archive_months=24)   # default: only videos over 1.5 GB
 assert r0["methods"]["videos"]["count"] == 0 and r0["methods"]["videos"]["below_min"] == 1, "1.5 GB default not applied"
 print("default 1.5 GB limit leaves the small video alone: OK")
