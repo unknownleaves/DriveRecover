@@ -1,0 +1,11 @@
+# Performance without reduced correctness
+
+Baseline first: reproducible fixtures on SSD, HDD, simulated failing media and SMB; record OS, CPU, RAM, geometry, versions, settings, cache state and source hashes. Report throughput MiB/s, p50/p95 latency, peak RSS, CPU, bytes read/written, errors, recovered precision/recall and exact-byte match rate. Compare same fixtures with baseline; no invented improvements.
+
+P1: core.py CHUNK=16 MiB is reasonable starting point; benchmark adaptive bounded chunk sizes, reuse buffers/readinto, avoid repeated seeks and rereads, bounded signature parser cache, aligned reads, strict error map. Sequential HDD reads generally preferable; don't parallelize reads blindly. Separate disk I/O from bounded parsing workers, use positional reads or independent handles, enforce backpressure. On failing media prioritize low-stress imaging; adaptive split of failed regions, capped retries and cancellation.
+
+P1: Condense already uses size grouping/quick hash/full SHA-256; retain. Cache scan inventory with file identity, size, timestamps and invalidation, never trust cache for final destructive verification. Avoid multiple SMB walks; batch metadata requests, bounded workers per share, throttle network and CPU. Stream large files and cap photo decode sizes. Native FFmpeg and existing sample encodes are useful; cache probe/encoder capabilities by version, select hardware only after quality equivalence checks. Do not reduce quality merely to speed up encoding. Prefer lossless storage optimization first.
+
+P2: server job.files grows in memory; paginate persistent results, bound event retention, coalesce progress (e.g. 4–10 Hz), keep UI responsive and virtualize large tables. Profile before splitting core/condense into focused modules (io, device policy, carving parsers, imaging, sanitization, transactions, media validation). Keep stable API contracts and compatibility tests. Use monotonic timing.
+
+Proposed gates after baseline: no new integrity failures, no recovery recall regression on supported golden fixtures, bounded memory as image size grows, no unbounded queue, and no >10% throughput regression without documented safety justification. Target improvements only after measured bottlenecks; publish raw benchmark results.
