@@ -35,7 +35,10 @@ for p in glob.glob(J("Photos", "**", "*.jpg"), recursive=True) + [J("Videos", "V
     os.utime(p, (1690000000, 1690000000))
 ctime_before = os.stat(J("Photos", "2023", "IMG_1.jpg")).st_ctime
 
-r = condense.scan(use, archive_months=24)
+r0 = condense.scan(use, archive_months=24)   # default: only videos over 1.5 GB
+assert r0["methods"]["videos"]["count"] == 0 and r0["methods"]["videos"]["below_min"] == 1, "1.5 GB default not applied"
+print("default 1.5 GB limit leaves the small video alone: OK")
+r = condense.scan(use, archive_months=24, min_video_bytes=1_000_000)
 print("scan:", {k: (v["count"], human(v["estimate"])) for k, v in r["methods"].items()})
 a = condense.apply(r, ["duplicates", "photos", "videos", "compress", "archives"], log_dir=os.path.join(local, "..", "logs"))
 for k, v in a["steps"].items():
