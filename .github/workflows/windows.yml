@@ -168,6 +168,11 @@ jobs:
           if (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\DriveRecover.lnk") { throw "shortcut left behind" }
           "uninstall OK"
 
+      - name: "Test: drive and volume lists via the no-admin (WMI) path"
+        run: |
+          $env:DRIVERECOVER_DISK_FALLBACK = "1"
+          python -c "from driverecover import disks; d, e = disks.list_disks(); v, ve = disks.list_volumes(); print('disks', [(x['name'], x['volumes'], x['size']) for x in d], 'volumes', [(x['mount'], x['fs']) for x in v], e, ve); assert d and v and not e and not ve; assert any(x['system'] for x in d)"
+
       - name: "Test: drive listing works without administrator rights"
         continue-on-error: true
         run: |

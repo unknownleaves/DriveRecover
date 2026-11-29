@@ -183,7 +183,8 @@ const IC = {
   check: '<circle cx="12" cy="12" r="9"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/>',
   warn: '<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18h.01"/>',
   x: '<circle cx="12" cy="12" r="9"/><path d="M9 9l6 6M15 9l-6 6"/>',
-  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5h.01"/>'
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5h.01"/>',
+  folder: '<path d="M3 7h6l2 2h10v10H3z"/>'
 };
 const icon = (k, c = "currentColor", s = 20) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="${c}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${IC[k] || IC.HDD}</svg>`;
 const kindIcon = (d) => icon(d.kind === "HDD" || d.kind === "Drive" ? "HDD" : d.kind === "Flash" ? "Flash" : d.kind === "Image" ? "Image" : "SSD", d.id === S.sel ? "#E6EDF3" : "#9AA4B2", 22);
@@ -426,6 +427,7 @@ const CMETH = {
   archives: {t: "Pack old folders into .zip", d: "Top-level folders untouched for a long time. Little effect on photos and videos."}
 };
 function pageCondense(){
+  if (!S.netf && !S.netfLoading){ S.netfLoading = true; api("/api/network-folders", {}).then(r => { S.netf = r; render(); }).catch(() => { S.netf = {folders: [], recent: []}; }); }
   const j = S.job && (S.job.kind === "condense" || S.job.kind === "condense-scan") ? S.job : null;
   const c = S.cond;
   let html = `<div><h1>Condense</h1><p class="muted" style="margin:8px 0 0;max-width:780px">Frees up space on a folder or network share — for example your server at <span class="mono">\\\\SERVER\\Share</span>. Every change is verified before the original is replaced, file dates are kept, and everything is written to a log.</p></div>`;
@@ -459,6 +461,7 @@ function pageCondense(){
   const scanErr = j && j.kind === "condense-scan" && j.state === "error" ? j.error : "";
   html += `<section class="card" aria-label="Folder" style="display:flex;flex-direction:column;gap:12px">
     <label for="croot" class="muted" style="font-size:13px">Folder or network path</label>
+    ${S.netf && (S.netf.folders.length || S.netf.recent.length) ? `<div class="chips" aria-label="Your network folders">${S.netf.folders.map(f => `<button class="chip" data-root="${esc(f.path)}" title="${esc(f.path)}">${icon("folder", "currentColor", 14)} ${esc(f.label)} <span class="mono" style="opacity:.7">${esc(f.path)}</span></button>`).join("")}${S.netf.recent.filter(r => !S.netf.folders.some(f => f.path.toLowerCase() === r.toLowerCase())).map(r => `<button class="chip" data-root="${esc(r)}" title="Used before">${esc(r)}</button>`).join("")}</div>` : ""}
     <div class="field"><input class="input mono" id="croot" value="${esc(S.croot)}" placeholder="\\\\SERVER\\Share\\Photos" spellcheck="false"><button class="btn" id="cbrowse">Browse…</button><button class="btn primary" id="cscan">Scan</button></div>
     <div class="row" style="gap:18px;font-size:13px">
       <label>Photo quality <select id="cpp" class="input" style="height:34px;min-width:0;flex:none">${Object.entries({high: "High (looks identical)", balanced: "Balanced (max 4096 px)", small: "Smallest (max 3000 px)"}).map(([k, v]) => `<option value="${k}" ${S.cpp === k ? "selected" : ""}>${v}</option>`).join("")}</select></label>
@@ -757,6 +760,7 @@ function bind(){
     S.shred[S.vol] = []; render(); poll();
   }));
   on("croot", e => S.croot = e.target.value, "input");
+  document.querySelectorAll("[data-root]").forEach(b => b.onclick = () => { S.croot = b.dataset.root; S.cond = null; render(); });
   on("cpp", e => { S.cpp = e.target.value; S.cond = null; render(); }, "change");
   on("cvp", e => { S.cvp = e.target.value; render(); }, "change");
   on("cvc", e => { S.cvc = e.target.value; render(); }, "change");
@@ -833,7 +837,7 @@ async function poll(){
 }
 
 function apply(st){
-  S.update = st.update; S.reports = st.reports;
+  S.update = st.update; S.reports = st.reports; S.netf = null; S.netfLoading = false;
   if (st.initial){ if (st.initial.page) S.page = st.initial.page; if (st.initial.select) S.sel = st.initial.select; }
   S.sources = st.sources; S.admin = st.admin; S.system = st.system; S.demo = st.demo; S.diskError = st.disk_error;
   if (!S.sel || !cur()){ const first = S.sources.find(d => !d.system) || S.sources[0]; S.sel = first ? first.id : null; }

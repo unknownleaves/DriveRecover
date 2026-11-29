@@ -110,7 +110,8 @@ function Install-DriveRecover {
     Write-Host "DriveRecover $version is installed." -ForegroundColor Green
     Write-Host '  Open it from the Start Menu (search "DriveRecover"). Future updates appear inside the app.'
     Write-Host '  Uninstall: Settings > Apps > Installed apps > DriveRecover'
-    if (-not $NoLaunch) { Start-Process $Exe -WorkingDirectory (Split-Path $Exe) }
+    # explorer.exe starts it as a normal app, even when this script runs as administrator
+    if (-not $NoLaunch) { Start-Process explorer.exe -ArgumentList "`"$Exe`"" }
 }
 
 try {

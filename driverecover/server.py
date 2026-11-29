@@ -18,7 +18,7 @@ import time as _time
 
 from . import condense, core, disks, drivecheck, evidence, freespace, report, updater as _updater
 
-VERSION = "1.7.1"
+VERSION = "1.7.2"
 
 
 def _ui_dir():
@@ -380,6 +380,13 @@ def do_condense_scan(app, body):
                 video_preset=body.get("video_preset", "high"), video_codec=body.get("video_codec", "h264"),
                 max_short=ms)
 
+    try:
+        rr = [x for x in app.updater.settings.get("recent_roots", []) if x.lower() != root.lower()]
+        app.updater.settings["recent_roots"] = ([root] + rr)[:6]
+        _updater.save_settings(app.updater.settings)
+    except Exception:
+        pass
+
     def run(job, p, f):
         try:
             r = condense.scan(root, progress=p, cancel=job.cancel, **opts)
@@ -567,6 +574,9 @@ def make_handler(app, port_ref):
                     import webbrowser
                     webbrowser.open(url)
                     return self._send(200, {"ok": True})
+                if path == "/api/network-folders":
+                    recent = app.updater.settings.get("recent_roots", [])
+                    return self._send(200, {"folders": disks.network_folders(), "recent": recent})
                 if path == "/api/condense/scan":
                     return self._send(200, do_condense_scan(app, body).snapshot())
                 if path == "/api/condense/apply":

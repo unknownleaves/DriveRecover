@@ -74,7 +74,14 @@ def _sh_quote(s):
 def list_disks():
     try:
         if SYSTEM == "windows":
-            disks = _list_windows()
+            try:
+                if os.environ.get("DRIVERECOVER_DISK_FALLBACK") == "1":
+                    raise RuntimeError("forced")
+                disks = _list_windows()        # Storage cmdlets: richest info (may need admin)
+            except Exception:
+                disks = []
+            if not disks:
+                disks = _list_windows_basic()  # WMI: works without administrator rights
         elif SYSTEM == "mac":
             disks = _list_mac()
         else:
@@ -90,6 +97,105 @@ def _disk(id, path, name, size, kind, bus, volumes, system, number=None, confirm
             "number": number, "removable": removable,
             "confirm": confirm or f"WIPE {os.path.basename(path).upper()}",
             "ssd": kind in ("SSD", "NVMe SSD", "Flash")}
+
+
+_CIM_DISKS = r"""
+$out = foreach ($d in Get-CimInstance Win32_DiskDrive) {
+  $letters = @()
+  foreach ($part in (Get-CimAssociatedInstance -InputObject $d -ResultClassName Win32_DiskPartition -ErrorAction SilentlyContinue)) {
+    foreach ($ld in (Get-CimAssociatedInstance -InputObject $part -ResultClassName Win32_LogicalDisk -ErrorAction SilentlyContinue)) {
+      $letters += [pscustomobject]@{ L = "$($ld.DeviceID)".TrimEnd(':'); FS = "$($ld.FileSystem)"; Label = "$($ld.VolumeName)" }
+    }
+  }
+  [pscustomobject]@{ Index = $d.Index; Model = "$($d.Model)"; Size = $d.Size; Iface = "$($d.InterfaceType)";
+                     Media = "$($d.MediaType)"; Pnp = "$($d.PNPDeviceID)"; Letters = @($letters) }
+}
+@($out) | ConvertTo-Json -Depth 5 -Compress
+"""
+
+
+def _cim_disks():
+    """Disk list that works WITHOUT administrator rights (Win32_DiskDrive via WMI)."""
+    r = _ps(_CIM_DISKS, check=True)
+    data = json.loads(r.stdout or "[]")
+    if isinstance(data, dict):
+        data = [data]
+    return data
+
+
+def _list_windows_basic():
+    sysdrive = os.environ.get("SystemDrive", "C:").rstrip(":").upper()
+    out = []
+    for d in _cim_disks():
+        n = int(d["Index"])
+        vols = sorted(f'{x["L"]}:' for x in (d.get("Letters") or []) if x.get("L"))
+        iface, media, pnp = d.get("Iface", "").upper(), d.get("Media", "").lower(), d.get("Pnp", "").upper()
+        if "NVME" in pnp or "NVME" in (d.get("Model") or "").upper():
+            kind, bus = "NVMe SSD", "NVMe"
+        elif iface == "USB" or "removable" in media:
+            kind, bus = "Flash" if "removable" in media else "Drive", "USB"
+        elif "SSD" in (d.get("Model") or "").upper():
+            kind, bus = "SSD", iface
+        else:
+            kind, bus = "Drive", iface
+        out.append(_disk(f"disk{n}", rf"\\.\PhysicalDrive{n}", d.get("Model"), d.get("Size"), kind, bus, vols,
+                         f"{sysdrive}:" in vols, number=n, confirm=f"WIPE DISK {n}", removable=bus == "USB"))
+    return out
+
+
+def _volumes_windows_basic():
+    sysdrive = os.environ.get("SystemDrive", "C:").rstrip(":").upper()
+    out = []
+    for d in _cim_disks():
+        for x in d.get("Letters") or []:
+            if x.get("L"):
+                L = x["L"].upper()
+                out.append(_vol(f"vol:{L}:", f"{L}:\\", x.get("Label"), x.get("FS"), f"disk{int(d['Index'])}",
+                                system=(L == sysdrive)))
+    return out
+
+
+def network_folders():
+    """Mapped network drives and network places for this user - read from the registry, so it works
+    even when Windows hides mapped drives from an app running as administrator."""
+    out = []
+    if SYSTEM != "windows":
+        return out
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Network") as k:
+            i = 0
+            while True:
+                try:
+                    letter = winreg.EnumKey(k, i)
+                except OSError:
+                    break
+                i += 1
+                try:
+                    with winreg.OpenKey(k, letter) as sub:
+                        remote = winreg.QueryValueEx(sub, "RemotePath")[0]
+                    out.append({"label": f"{letter.upper()}:", "path": remote})
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    # network places (File Explorer > This PC > Network locations)
+    try:
+        nd = os.path.join(os.environ.get("APPDATA", ""), r"Microsoft\Windows\Network Shortcuts")
+        for name in sorted(os.listdir(nd)):
+            lnk = os.path.join(nd, name, "target.lnk")
+            if os.path.exists(lnk):
+                tgt = _ps(f"(New-Object -ComObject WScript.Shell).CreateShortcut('{lnk}').TargetPath", timeout=15).stdout.strip()
+                if tgt.startswith("\\\\"):
+                    out.append({"label": name, "path": tgt})
+    except OSError:
+        pass
+    seen, uniq = set(), []
+    for f in out:
+        if f["path"].lower() not in seen:
+            seen.add(f["path"].lower())
+            uniq.append(f)
+    return uniq
 
 
 def _list_windows():
@@ -217,7 +323,13 @@ def list_volumes():
     """Mounted volumes (for free-space wipes): id, mount, label, fs, size, free, disk_id."""
     try:
         if SYSTEM == "windows":
-            return _volumes_windows(), None
+            try:
+                if os.environ.get("DRIVERECOVER_DISK_FALLBACK") == "1":
+                    raise RuntimeError("forced")
+                v = _volumes_windows()
+            except Exception:
+                v = []
+            return (v or _volumes_windows_basic()), None
         if SYSTEM == "mac":
             return _volumes_mac(), None
         return _volumes_linux(), None

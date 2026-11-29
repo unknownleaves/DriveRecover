@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.2
+- Drives are listed even before you click **Allow access** (uses a part of Windows that doesn't need administrator rights).
+- **Condense** shows your mapped network drives and network locations as one-click buttons - visible even when Windows hides them from an app running as administrator - plus folders you've used before.
+- The install script opens DriveRecover as a normal app, even from an administrator PowerShell window.
+
 ## 1.7.1
 - **Fix:** an in-app update could start installing before DriveRecover had fully closed and leave the app broken ("Cannot find win-arm64"). The installer now waits for the app to close first.
 - The installer and install script stop a video encoder left running by an interrupted Condense, which could block installing ("code 5"). Video encoding now always stops when DriveRecover closes.
