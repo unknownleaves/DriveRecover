@@ -32,13 +32,24 @@ function Install-DriveRecover {
     $AppDir = Join-Path $env:LOCALAPPDATA 'Programs\DriveRecover'
     $Exe = Join-Path $AppDir 'app\DriveRecover.exe'
     function Step($m) { Write-Host "==> $m" -ForegroundColor Cyan }
+    function Stop-DriveRecover($dir) {
+        # DriveRecover itself, its video encoder (ffmpeg) and anything else running from its folder,
+        # plus the WebView2 helper processes that belong to its window
+        Get-Process -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -eq 'DriveRecover' -or ($_.Path -and $_.Path -like "$dir\*") } |
+            Stop-Process -Force -ErrorAction SilentlyContinue
+        Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandLine -match 'DriveRecover' } |
+            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        Start-Sleep -Milliseconds 800
+    }
 
     if ($env:OS -ne 'Windows_NT') { throw 'This script is for Windows.' }
 
     # ---------------------------------------------------------------- uninstall
     if ($Uninstall) {
         Step 'Uninstalling DriveRecover'
-        Get-Process DriveRecover -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Stop-DriveRecover $AppDir
         $u = Get-ChildItem $AppDir -Filter 'unins*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($u) {
             Start-Process $u.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
@@ -73,12 +84,27 @@ function Install-DriveRecover {
 
     # ---------------------------------------------------------------- install
     Step "Installing DriveRecover $version"
-    Get-Process DriveRecover -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-    $setupArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CLOSEAPPLICATIONS')
+    Stop-DriveRecover $AppDir
+    $logFile = Join-Path $env:TEMP 'DriveRecover-install.log'
+    $setupArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CLOSEAPPLICATIONS', "/LOG=`"$logFile`"")
     if ($NoDesktopShortcut) { $setupArgs += '/MERGETASKS=!desktopicon' }
     $p = Start-Process $setup -ArgumentList $setupArgs -Wait -PassThru
+    if ($p.ExitCode -ne 0) {
+        # one retry after stopping everything again (a file may have been in use)
+        Start-Sleep 2; Stop-DriveRecover $AppDir
+        $p = Start-Process $setup -ArgumentList $setupArgs -Wait -PassThru
+    }
     Remove-Item $setup -Force -ErrorAction SilentlyContinue
-    if ($p.ExitCode -ne 0 -or -not (Test-Path $Exe)) { throw "The installer reported an error (code $($p.ExitCode))." }
+    if ($p.ExitCode -ne 0 -or -not (Test-Path $Exe)) {
+        Write-Host ''
+        Write-Host 'Installer details (send these lines if you need help):' -ForegroundColor Yellow
+        Get-Content $logFile -ErrorAction SilentlyContinue |
+            Select-String -Pattern 'error|failed|denied|in use|abort|cannot|code' | Select-Object -Last 12 |
+            ForEach-Object { "    $($_.Line)" }
+        $holders = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -like "$AppDir\*" }
+        if ($holders) { $holders | ForEach-Object { "    still running: $($_.Name) ($($_.Path))" } }
+        throw "The installer reported an error (code $($p.ExitCode)). Full log: $logFile"
+    }
 
     Write-Host ''
     Write-Host "DriveRecover $version is installed." -ForegroundColor Green

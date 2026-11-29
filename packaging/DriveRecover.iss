@@ -72,6 +72,11 @@ begin
   end;
   if CheckForMutexes('Local\DriveRecover.App') then
     Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM DriveRecover.exe', '', SW_HIDE, ewWaitUntilTerminated, rc);
+  { anything else still running from the app folder (e.g. a video encoder left behind) }
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -NonInteractive -Command "Get-Process | Where-Object { $_.Path -like ''' +
+    ExpandConstant('{localappdata}') + '\Programs\DriveRecover\*'' } | Stop-Process -Force"',
+    '', SW_HIDE, ewWaitUntilTerminated, rc);
   Sleep(1000);
   Result := True;
 end;
