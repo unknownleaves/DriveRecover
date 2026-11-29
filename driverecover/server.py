@@ -18,7 +18,7 @@ import time as _time
 
 from . import condense, core, disks, drivecheck, evidence, freespace, report, updater as _updater
 
-VERSION = "1.6.1"
+VERSION = "1.7.0"
 
 
 def _ui_dir():
@@ -375,8 +375,10 @@ def do_condense_scan(app, body):
     root = condense.resolve_path(body.get("root") or "")
     if not root:
         raise ValueError("Enter the folder or network path to condense.")
+    ms = int(body.get("max_short") or 0) or None
     opts = dict(archive_months=int(body.get("months", 24)), photo_preset=body.get("photo_preset", "high"),
-                video_preset=body.get("video_preset", "high"), video_codec=body.get("video_codec", "h264"))
+                video_preset=body.get("video_preset", "high"), video_codec=body.get("video_codec", "h264"),
+                max_short=ms)
 
     def run(job, p, f):
         try:
@@ -398,10 +400,13 @@ def do_condense_apply(app, body):
         raise ValueError("Choose at least one way to condense.")
     o = r.get("options", {})
     log_dir = default_report_dir()
+    vc = body.get("video_codec") if body.get("video_codec") in ("h264", "h265") else o.get("video_codec", "h264")
+    vp = body.get("video_preset") if body.get("video_preset") in ("high", "balanced", "small") else o.get("video_preset", "high")
+    pp = body.get("photo_preset") if body.get("photo_preset") in ("high", "balanced", "small") else o.get("photo_preset", "high")
 
     def run(job, p, f):
-        res = condense.apply(r, methods, o.get("photo_preset", "high"), o.get("video_preset", "high"),
-                             o.get("video_codec", "h264"), log_dir=log_dir, progress=p, cancel=job.cancel)
+        res = condense.apply(r, methods, pp, vp, vc, log_dir=log_dir, progress=p, cancel=job.cancel,
+                             max_short=o.get("max_short"))
         app.condense_scan = None
         return res
     return app.start("condense", {"source": "condense", "root": r["root"], "methods": methods}, run)

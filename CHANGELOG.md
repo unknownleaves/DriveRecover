@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.0
+- **Condense - videos:** the scan now test-encodes short clips of your own videos and shows the real savings for every setting (H.264 / H.265 x High / Balanced / Smallest). Click a setting to choose it - no rescan needed.
+- New **Max video resolution** option (e.g. 4K -> 1080p).
+- HDR videos (recent iPhones) can now be shrunk with H.265 and stay HDR.
+- Each video gets a quick test before its full encode, so videos that won't shrink are skipped in seconds.
+
 ## 1.6.1
 - If Windows hides the drive list until permission is given, DriveRecover shows Allow access straight away.
 

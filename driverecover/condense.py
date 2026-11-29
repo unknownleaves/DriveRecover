@@ -222,7 +222,7 @@ def find_duplicates(files, cancel, progress):
 
 
 def _probe(path):
-    """Duration (s), bitrate (bps), video codec, height, HDR flag, audio codec - from ffmpeg's header read."""
+    """Duration, bitrates, codecs, size, HDR/colour info - from ffmpeg's header read (fast, even over a LAN)."""
     ff = _ffmpeg()
     if not ff:
         return None
@@ -235,16 +235,69 @@ def _probe(path):
     dur = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
     br = re.search(r"bitrate: (\d+) kb/s", t)
     v = re.search(r"Stream #\S+.*?Video: (\w+)([^\n]*)", t)
-    a = re.search(r"Stream #\S+.*?Audio: (\w+)", t)
+    a = re.search(r"Stream #\S+.*?Audio: (\w+)([^\n]*)", t)
     if not v:
         return None
     vline = v.group(2)
     res = re.search(r"(\d{2,5})x(\d{2,5})", vline)
     w, h = (int(res.group(1)), int(res.group(2))) if res else (0, 0)
-    return {"duration": dur, "bitrate": int(br.group(1)) * 1000 if br else 0, "vcodec": v.group(1),
+    vbr = re.search(r"(\d+) kb/s", vline)
+    abr = re.search(r"(\d+) kb/s", a.group(2)) if a else None
+    col = re.search(r"\((?:tv|pc), ([\w-]+)/([\w-]+)/([\w-]+)", vline)
+    total = int(br.group(1)) * 1000 if br else 0
+    audio = int(abr.group(1)) * 1000 if abr else (128000 if a else 0)
+    vbits = int(vbr.group(1)) * 1000 if vbr else max(1, total - audio)
+    rot = re.search(r"rotate\s*:\s*(-?\d+)|displaymatrix: rotation of (-?[\d.]+)", t)
+    return {"duration": dur, "bitrate": total, "vbitrate": vbits, "abitrate": audio, "vcodec": v.group(1),
             "width": w, "height": h, "short": min(w, h) if w and h else h,
-            "hdr": any(x in vline for x in ("smpte2084", "arib-std-b67", "bt2020")),
+            "hdr": any(x in vline for x in ("smpte2084", "arib-std-b67")),
+            "color": {"space": col.group(1), "primaries": col.group(2), "trc": col.group(3)} if col else None,
             "acodec": a.group(1) if a else None}
+
+
+def _venc(info, codec, preset, max_short):
+    """ffmpeg video options for a setting, or None if this video can't use it (HDR -> H.264)."""
+    if info["hdr"] and codec == "h264":
+        return None
+    crf = str(VIDEO_CRF[codec][preset])
+    opts = []
+    if max_short and info["short"] and info["short"] > max_short:
+        # limit the short side (works for landscape and portrait phone videos)
+        opts += ["-vf", (f"scale=-2:{max_short}" if info["width"] >= info["height"] else f"scale={max_short}:-2")
+                 + ":flags=lanczos"]
+    if codec == "h264":
+        return opts + ["-c:v", "libx264", "-preset", "medium", "-crf", crf, "-pix_fmt", "yuv420p"]
+    opts += ["-c:v", "libx265", "-preset", "medium", "-crf", crf, "-tag:v", "hvc1", "-x265-params", "log-level=error"]
+    if info["hdr"] and info.get("color"):
+        c = info["color"]
+        return opts + ["-pix_fmt", "yuv420p10le", "-color_primaries", c["primaries"], "-color_trc", c["trc"],
+                       "-colorspace", c["space"]]
+    return opts + ["-pix_fmt", "yuv420p"]
+
+
+def _sample_ratio(path, info, codec, preset, max_short, secs=3.0, cancel=None):
+    """Encode a short clip from the middle of the video; return new/old video bitrate ratio."""
+    ff = _ffmpeg()
+    v = _venc(info, codec, preset, max_short)
+    if not ff or v is None or not info["vbitrate"]:
+        return None
+    secs = min(secs, max(1.0, info["duration"] - 0.5))
+    start = max(0.0, info["duration"] / 2 - secs / 2)
+    out = os.path.join(tempfile.gettempdir(), f"DriveRecover-sample-{os.getpid()}-{threading.get_ident()}.mkv")
+    try:
+        r = subprocess.run([ff, "-hide_banner", "-nostdin", "-y", "-ss", f"{start:.2f}", "-t", f"{secs:.2f}",
+                            "-i", path, "-map", "0:v:0", "-an"] + v + ["-f", "matroska", out],
+                           capture_output=True, creationflags=NO_WINDOW, timeout=600)
+        if r.returncode != 0 or not os.path.exists(out):
+            return None
+        return (os.path.getsize(out) * 8 / secs) / info["vbitrate"]
+    except subprocess.TimeoutExpired:
+        return None
+    finally:
+        try:
+            os.remove(out)
+        except OSError:
+            pass
 
 
 def _target_bitrate(short_side, preset, codec):
@@ -304,7 +357,7 @@ def _compress_ratio(path, size):
 
 
 def scan(root, archive_months=24, photo_preset="high", video_preset="high", video_codec="h264",
-         progress=None, cancel=None):
+         progress=None, cancel=None, max_short=None):
     cancel = cancel or threading.Event()
     progress = progress or (lambda d: None)
     root = resolve_path(root)
@@ -347,11 +400,12 @@ def scan(root, archive_months=24, photo_preset="high", video_preset="high", vide
     res["methods"]["photos"] = {"count": len(photos), "bytes": pbytes, "estimate": int(pbytes * (1 - pr)),
                                 "items": [p for p, _, _ in photos], "sampled": len(sample)}
 
-    # videos: header probe each, estimate from bitrate
+    # videos: probe each, then test-encode short clips to measure real savings per setting
     videos = [f for f in live if os.path.splitext(f[0])[1].lower() in VIDEO_EXT and f[1] >= 2_000_000]
-    vitems, vest, hdr, unreadable = [], 0, 0, 0
+    other_vids = sum(1 for f in live if os.path.splitext(f[0])[1].lower() in (".avi", ".wmv", ".3gp", ".mts", ".m2ts", ".webm"))
     has_ff = bool(_ffmpeg())
-    for i, (p, s, m) in enumerate(videos):
+    infos, unreadable = {}, 0
+    for i, (p, s_, m) in enumerate(videos):
         if cancel.is_set():
             raise Cancelled()
         progress({"phase": "videos", "done": i, "total": len(videos)})
@@ -359,18 +413,53 @@ def scan(root, archive_months=24, photo_preset="high", video_preset="high", vide
         if not info or not info["duration"]:
             unreadable += 1
             continue
-        if info["hdr"] and video_codec == "h264":
-            hdr += 1
-            continue
-        cur = info["bitrate"] or s * 8 / info["duration"]
-        tgt = _target_bitrate(info["short"], video_preset, video_codec)
-        if tgt < cur * 0.85:
-            vitems.append(p)
-            vest += int((cur - tgt) * info["duration"] / 8 * 0.8)   # conservative
-    res["methods"]["videos"] = {"count": len(vitems), "bytes": sum(s for p, s, _ in videos if p in set(vitems)),
-                                "estimate": vest, "items": vitems, "hdr_skipped": hdr,
-                                "unreadable": unreadable, "ffmpeg": has_ff,
-                                "already_small": len(videos) - len(vitems) - hdr - unreadable}
+        info["size"] = s_
+        infos[p] = info
+    # pick sample videos per source family (HEVC-like vs older codecs), largest first
+    fam = lambda i: "efficient" if i["vcodec"] in ("hevc", "h265", "av1", "vp9") else "classic"
+    groups = defaultdict(list)
+    for p, i in infos.items():
+        groups[fam(i)].append(p)
+    samples = {g: sorted(ps, key=lambda p: -infos[p]["size"])[:(2 if len(ps) >= 6 else 1)] for g, ps in groups.items()}
+    settings = [(c, q) for c in ("h264", "h265") for q in ("high", "balanced", "small")]
+    ratios = {}   # (family, codec, preset) -> ratio
+    n_tests = sum(len(v) for v in samples.values()) * len(settings)
+    k = 0
+    for g, ps in samples.items():
+        for c, q in settings:
+            vals = []
+            for p in ps:
+                if cancel.is_set():
+                    raise Cancelled()
+                progress({"phase": "video-test", "done": k, "total": n_tests})
+                k += 1
+                rr = _sample_ratio(p, infos[p], c, q, max_short, cancel=cancel)
+                if rr is not None:
+                    vals.append(rr)
+            ratios[(g, c, q)] = sum(vals) / len(vals) if vals else None
+    matrix = {c: {} for c in ("h264", "h265")}
+    for c, q in settings:
+        est, n = 0, 0
+        for p, i in infos.items():
+            rr = ratios.get((fam(i), c, q))
+            if rr is None or (i["hdr"] and c == "h264"):
+                continue
+            vshare = i["vbitrate"] * i["duration"] / 8
+            saving = vshare * (1 - rr)
+            if saving > 0.1 * i["size"]:
+                est += int(saving * 0.9)     # slightly conservative
+                n += 1
+        matrix[c][q] = {"estimate": est, "count": n}
+    sel = matrix[video_codec][video_preset]
+    codecs = defaultdict(int)
+    for i in infos.values():
+        codecs[{"hevc": "HEVC/H.265", "h264": "H.264"}.get(i["vcodec"], i["vcodec"].upper())] += 1
+    res["methods"]["videos"] = {"count": len(infos), "bytes": sum(i["size"] for i in infos.values()),
+                                "estimate": sel["estimate"], "worth": sel["count"], "matrix": matrix,
+                                "items": list(infos.keys()), "hdr": sum(1 for i in infos.values() if i["hdr"]),
+                                "unreadable": unreadable, "ffmpeg": has_ff, "codecs": dict(codecs),
+                                "other_formats": other_vids, "max_short": max_short,
+                                "four_k": sum(1 for i in infos.values() if i["short"] >= 2000)}
 
     # compress in place (NTFS): compressible, not-media files
     comp = [f for f in live if os.path.splitext(f[0])[1].lower() not in COMPRESSED_EXT and f[1] >= 65536]
@@ -428,7 +517,7 @@ class Log:
 
 
 def apply(scan_res, methods, photo_preset="high", video_preset="high", video_codec="h264",
-          log_dir=None, progress=None, cancel=None):
+          log_dir=None, progress=None, cancel=None, max_short=None):
     cancel = cancel or threading.Event()
     progress = progress or (lambda d: None)
     log = Log(log_dir or tempfile.gettempdir())
@@ -446,7 +535,7 @@ def apply(scan_res, methods, photo_preset="high", video_preset="high", video_cod
             def prog(d, m=m, step_i=step_i):
                 progress(dict(d, step=m, step_index=step_i, steps=len(order), saved_total=out["saved"] + st["saved"]))
             fn(M[m], st, log, prog, cancel, removed=removed, photo_preset=photo_preset,
-               video_preset=video_preset, video_codec=video_codec)
+               video_preset=video_preset, video_codec=video_codec, max_short=max_short)
             out["saved"] += st["saved"]
     finally:
         log.close()
@@ -514,7 +603,7 @@ def _apply_photos(meth, st, log, prog, cancel, removed, photo_preset, **kw):
         prog({"done": st["done"], "total": len(items), "current": p})
 
 
-def _apply_videos(meth, st, log, prog, cancel, removed, video_preset, video_codec, **kw):
+def _apply_videos(meth, st, log, prog, cancel, removed, video_preset, video_codec, max_short=None, **kw):
     ff = _ffmpeg()
     items = [p for p in meth["items"] if p not in removed]
     if not ff:
@@ -522,7 +611,6 @@ def _apply_videos(meth, st, log, prog, cancel, removed, video_preset, video_code
         return
     work = os.path.join(tempfile.gettempdir(), "DriveRecover-condense")
     os.makedirs(work, exist_ok=True)
-    crf = VIDEO_CRF[video_codec][video_preset]
     for i, p in enumerate(items):
         if cancel.is_set():
             raise Cancelled()
@@ -535,9 +623,20 @@ def _apply_videos(meth, st, log, prog, cancel, removed, video_preset, video_code
                 raise OSError("couldn't read the video")
             if shutil.disk_usage(work).free < s0.st_size * 1.2:
                 raise OSError("not enough free space on this computer for the temporary copy")
-            vcodec = (["-c:v", "libx264", "-preset", "medium", "-crf", str(crf), "-pix_fmt", "yuv420p"]
-                      if video_codec == "h264" else
-                      ["-c:v", "libx265", "-preset", "medium", "-crf", str(crf), "-pix_fmt", "yuv420p", "-tag:v", "hvc1"])
+            vcodec = _venc(info, video_codec, video_preset, max_short)
+            if vcodec is None:
+                st["skipped"] += 1
+                log.row("video kept", p, s0.st_size, s0.st_size, "HDR video - choose H.265 to shrink it and keep HDR")
+                st["done"] += 1
+                continue
+            prog({"done": st["done"], "total": len(items), "current": p, "file_pct": 0, "testing": True})
+            rr = _sample_ratio(p, info, video_codec, video_preset, max_short, cancel=cancel)
+            if rr is not None and rr > 0.88:
+                st["skipped"] += 1
+                log.row("video kept", p, s0.st_size, s0.st_size, f"already efficient at these settings (test clip {rr:.0%})")
+                st["done"] += 1
+                prog({"done": st["done"], "total": len(items), "current": p, "file_pct": 0})
+                continue
             acodec = ["-c:a", "copy"] if info["acodec"] in ("aac", "mp3") else ["-c:a", "aac", "-b:a", "192k"]
             fmt = {".mov": "mov", ".mp4": "mp4", ".m4v": "mp4", ".mkv": "matroska"}[ext]
             cmd = [ff, "-hide_banner", "-nostdin", "-y", "-i", p, "-map", "0:v:0", "-map", "0:a?",
@@ -571,7 +670,8 @@ def _apply_videos(meth, st, log, prog, cancel, removed, video_preset, video_code
                 _replace(p, tmp, s0)
                 st["saved"] += s0.st_size - new_size
                 st["changed"] += 1
-                log.row("video shrunk", p, s0.st_size, new_size, f"{video_codec} crf {crf}")
+                log.row("video shrunk", p, s0.st_size, new_size,
+                        f"{video_codec} {video_preset}" + (f" max {max_short}p" if max_short else ""))
         except Cancelled:
             raise
         except Exception as e:
