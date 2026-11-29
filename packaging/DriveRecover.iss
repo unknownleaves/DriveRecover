@@ -58,6 +58,24 @@ Type: filesandordirs; Name: "{app}"
 Type: filesandordirs; Name: "{localappdata}\DriveRecover"
 
 [Code]
+function InitializeSetup(): Boolean;
+var
+  i, rc: Integer;
+begin
+  { Never replace files while DriveRecover is still running (an in-app update starts this
+    installer just before the app closes). Wait up to 30 s, then end it. }
+  i := 0;
+  while CheckForMutexes('Local\DriveRecover.App') and (i < 60) do
+  begin
+    Sleep(500);
+    i := i + 1;
+  end;
+  if CheckForMutexes('Local\DriveRecover.App') then
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM DriveRecover.exe', '', SW_HIDE, ewWaitUntilTerminated, rc);
+  Sleep(1000);
+  Result := True;
+end;
+
 function IsUpdate: Boolean;
 begin
   Result := ExpandConstant('{param:UPDATE|0}') = '1';

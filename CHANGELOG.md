@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.1
+- **Fix:** an in-app update could start installing before DriveRecover had fully closed and leave the app broken ("Cannot find win-arm64"). The installer now waits for the app to close first.
+- If an update ever doesn't finish, DriveRecover says so and offers **Try again**; after a successful update it confirms the new version.
+
 ## 1.7.0
 - **Condense - videos:** the scan now test-encodes short clips of your own videos and shows the real savings for every setting (H.264 / H.265 x High / Balanced / Smallest). Click a setting to choose it - no rescan needed.
 - New **Max video resolution** option (e.g. 4K -> 1080p).

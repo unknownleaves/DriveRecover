@@ -18,7 +18,7 @@ import time as _time
 
 from . import condense, core, disks, drivecheck, evidence, freespace, report, updater as _updater
 
-VERSION = "1.7.0"
+VERSION = "1.7.1"
 
 
 def _ui_dir():

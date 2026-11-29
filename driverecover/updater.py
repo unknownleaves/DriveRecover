@@ -55,6 +55,19 @@ class Updater:
         self.error = None
         self.lock = threading.Lock()
         self._thread = None
+        self.just_updated = None
+        self.update_failed = None
+        pend = os.path.join(_data_dir(), "pending_update.json")
+        try:
+            with open(pend, encoding="utf-8") as f:
+                want = json.load(f).get("version")
+            os.remove(pend)
+            if want and vtuple(want) == vtuple(version):
+                self.just_updated = want
+            elif want and vtuple(want) > vtuple(version):
+                self.update_failed = want
+        except (OSError, ValueError):
+            pass
 
     # ---------------------------------------------------------------- check
     def check(self):
@@ -94,6 +107,7 @@ class Updater:
             return {"current": self.version, "info": self.info, "available": self.available(),
                     "error": self.error, "auto_check": self.settings.get("auto_check", True),
                     "can_install": IS_WINDOWS and bool(self.info and self.info.get("url")),
+                    "just_updated": self.just_updated, "update_failed": self.update_failed,
                     "frozen": bool(__import__("sys").__dict__.get("frozen"))}
 
     def set_auto(self, on):
@@ -141,7 +155,12 @@ class Updater:
         return dest, h.hexdigest()
 
     def launch_installer(self, path):
-        """Run the installer silently; it closes this app, installs, and reopens DriveRecover."""
+        """Run the installer silently; it waits for this app to close, installs, and reopens DriveRecover."""
+        try:
+            with open(os.path.join(_data_dir(), "pending_update.json"), "w", encoding="utf-8") as f:
+                json.dump({"version": self.info["latest"], "time": time.time()}, f)
+        except OSError:
+            pass
         flags = 0x00000008 | 0x00000200 if IS_WINDOWS else 0   # DETACHED_PROCESS | NEW_PROCESS_GROUP
         subprocess.Popen([path, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS",
                           "/UPDATE=1"], creationflags=flags, close_fds=True)

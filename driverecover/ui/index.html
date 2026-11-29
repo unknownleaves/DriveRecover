@@ -205,6 +205,14 @@ function renderChrome(){
     : "";
   const u = S.update || {};
   $("#updot").style.display = u.available ? "block" : "none";
+  if (u.update_failed && !S.failDismissed){
+    $("#banner").innerHTML = `<div class="banner" style="background:#2A1617;border-color:#5B2328;color:#F8D7D7">${icon("warn", "#FCA5A5", 18)} The update to ${esc(u.update_failed)} didn't finish, so you're still on ${esc(u.current)}.
+      <button class="btn primary" id="bretry" style="margin-left:auto;height:34px">Try again</button><button class="btn" id="bfail" style="height:34px">Dismiss</button></div>`;
+    $("#bretry").onclick = () => { S.failDismissed = true; S.page = "settings"; render(); act(async () => { S.update = await api("/api/update/check", {}); render(); if (S.update.available) startUpdate(); }); };
+    $("#bfail").onclick = () => { S.failDismissed = true; render(); };
+    return;
+  }
+  if (u.just_updated && !S.toldUpdated){ S.toldUpdated = true; setTimeout(() => { const t = $("#toast"); t.style.background = "#0F2A27"; t.style.borderColor = "#1F5F57"; t.style.color = "#CCFBF1"; t.textContent = "DriveRecover was updated to " + u.just_updated + "."; t.classList.add("show"); setTimeout(() => { t.classList.remove("show"); t.style.cssText = ""; }, 6000); }, 400); }
   if (u.available && S.page !== "settings" && S.dismissed !== (u.info || {}).latest && !S.demo){
     $("#banner").innerHTML = `<div class="banner" style="background:#0F2A27;border-color:#1F5F57;color:#CCFBF1">${icon("info", "#5EEAD4", 18)} DriveRecover ${esc(u.info.latest)} is available — you have ${esc(u.current)}.
       <button class="btn" id="bnotes" style="margin-left:auto;height:34px">What's new</button><button class="btn primary" id="bupdate" style="height:34px">Update now</button><button class="btn" id="blater" style="height:34px">Later</button></div>`;
