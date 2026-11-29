@@ -87,14 +87,16 @@ jobs:
           for ($i = 0; $i -lt 150; $i++) { Start-Sleep 1; if ((Test-Path $log) -and (Select-String -Path $log -Pattern "SELFTEST (OK|FAIL)" -Quiet)) { $ok = $true; break } }
           Start-Sleep 3; Get-Content $log -ErrorAction SilentlyContinue
           if (-not $ok -or -not (Select-String -Path $log -Pattern "SELFTEST OK" -Quiet)) { throw "app did not open from the Start Menu shortcut" }
+          Wait-Process -Name DriveRecover -Timeout 120 -ErrorAction SilentlyContinue   # let the self-test finish and close
 
       - name: "Test 3: opening it again while it's open brings the window back"
         run: |
+          Get-Process DriveRecover -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2
           $lnk = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\DriveRecover.lnk"
           $log = "$env:TEMP\DriveRecover.log"; Remove-Item $log -ErrorAction SilentlyContinue
           $env:DRIVERECOVER_SELFTEST = "hold"
           Start-Process $lnk
-          for ($i = 0; $i -lt 150; $i++) { Start-Sleep 1; if ((Test-Path $log) -and (Select-String -Path $log -Pattern "SELFTEST OK" -Quiet)) { break } }
+          for ($i = 0; $i -lt 150; $i++) { Start-Sleep 1; if ((Test-Path $log) -and (Select-String -Path $log -Pattern "SELFTEST encode h265" -Quiet)) { break } }
           Start-Process $lnk
           for ($i = 0; $i -lt 30; $i++) { Start-Sleep 1; if (Select-String -Path $log -Pattern "already open" -Quiet) { break } }
           Get-Content $log
