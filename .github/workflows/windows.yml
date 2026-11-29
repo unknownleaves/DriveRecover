@@ -167,8 +167,10 @@ jobs:
           $cred = New-Object PSCredential("drtest", (ConvertTo-SecureString $pw -AsPlainText -Force))
           $out = "C:\Users\Public\list.txt"
           $py = (Get-Command python).Source
-          Start-Process $py -ArgumentList "-c", "`"import sys; sys.path.insert(0, r'$pwd'); from driverecover import disks; d, e = disks.list_disks(); print('admin', disks.is_admin(), 'disks', len(d), 'error', e)`"" -Credential $cred -Wait -NoNewWindow -RedirectStandardOutput $out -WorkingDirectory C:\Users\Public
-          Get-Content $out
+          Copy-Item -Recurse driverecover C:\Users\Public\driverecover -Force
+          Set-Content C:\Users\Public\listtest.py "from driverecover import disks`nd, e = disks.list_disks()`nprint('NONADMIN LIST: admin', disks.is_admin(), 'disks', len(d), 'error', e)"
+          Start-Process $py -ArgumentList "C:\Users\Public\listtest.py" -Credential $cred -Wait -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError "C:\Users\Public\err.txt" -WorkingDirectory C:\Users\Public
+          Get-Content $out, "C:\Users\Public\err.txt" -ErrorAction SilentlyContinue
           net user drtest /delete | Out-Null
 
       - name: "Test: install.ps1 installs the latest release, then uninstalls"

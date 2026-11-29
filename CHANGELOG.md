@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.6.1
+- If Windows hides the drive list until permission is given, DriveRecover shows Allow access straight away.
+
 ## 1.6.0
 - **Opens like a normal app** - no Windows permission prompt when you start it. DriveRecover asks only when you use something that reads drives directly (Recover, Create image, Clean free space, Secure wipe), then reopens on the same screen with access. Condense, Settings and updates never ask.
 - Updates install without any permission prompt.

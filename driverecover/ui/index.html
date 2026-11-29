@@ -221,7 +221,7 @@ function renderChrome(){
         <span class="n">${esc(d.name)}${d.system ? '<span class="tag">System</span>' : ""}</span>
         <span class="s">${esc(label(d))} · ${esc(d.kind)} · ${human(d.size)}</span>
       </span></button>`).join("")
-    : `<p class="muted" style="padding:0 8px;font-size:13px">${esc(S.diskError || "No drives found.")}</p>`;
+    : `<p class="muted" style="padding:0 8px;font-size:13px">${esc(!S.admin ? "Click Allow access to see your drives." : (S.diskError || "No drives found."))}</p>`;
   document.querySelectorAll(".drive").forEach(b => b.onclick = () => { if (running()) return toast("Wait for the current task to finish, or cancel it."); S.sel = b.dataset.id; S.confirm = ""; S.ssdAck = false; S.showCarve = false; render(); });
 }
 
@@ -650,6 +650,14 @@ function render(){
   const caret = keep && document.activeElement.selectionStart;
   if (S.page === "settings"){ m.innerHTML = `<div class="wrap">${pageSettings()}</div>`; bind(); return; }
   if (S.page === "condense"){ m.innerHTML = `<div class="wrap">${pageCondense()}</div>`; bind(); if (keep){ const el = document.getElementById(keep); if (el){ el.focus(); try { if (caret != null) el.setSelectionRange(caret, caret); } catch(e){} } } return; }
+  if (!d && !S.admin && PAGE_NAME[S.page]){
+    m.innerHTML = `<div class="wrap"><div><h1>Drives</h1></div><div class="card" style="display:flex;flex-direction:column;gap:14px;align-items:flex-start;max-width:720px">
+      <div class="row" style="gap:12px">${icon("shield", "#2DD4BF", 26)}<h2 style="font-size:17px">Allow DriveRecover to see your drives</h2></div>
+      <p style="margin:0;color:#B6C2CF;line-height:1.6">Windows only shows the list of physical drives to apps with administrator permission. Click below and choose <strong style="color:#E6EDF3">Yes</strong> — DriveRecover reopens right here with access.</p>
+      <button class="btn primary" id="allowaccess">Allow access</button>
+      <p class="muted" style="margin:0;font-size:13px">Condense and Settings work without this.</p></div></div>`;
+    bind(); return;
+  }
   if (!d){ m.innerHTML = `<div class="empty">${icon("HDD", "#9AA4B2", 40)}<div>Select a drive on the left, or open a disk image.</div></div>`; return; }
   if (d.ssd && (!d.image || d.demo) && S.page === "wipe" && !S.eraseHelp[d.id]){
     S.eraseHelp[d.id] = "…";
