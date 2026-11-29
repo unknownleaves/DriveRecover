@@ -23,7 +23,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install build tools
-        run: python -m pip install --disable-pip-version-check pyinstaller pywebview
+        run: python -m pip install --disable-pip-version-check pyinstaller pywebview pillow imageio-ffmpeg
 
       - name: Check the window component loads
         run: python -c "import webview, clr; from webview.platforms import winforms; print('window component OK')"
@@ -34,6 +34,7 @@ jobs:
           --name DriveRecover --icon assets\icon.ico
           --add-data "driverecover\ui;driverecover\ui"
           --collect-all webview --collect-all clr_loader --collect-all pythonnet --hidden-import clr
+          --collect-all imageio_ffmpeg --hidden-import PIL
           --log-level WARN DriveRecover.py
 
       - name: "Test 1: the app window opens (demo mode)"
@@ -44,6 +45,14 @@ jobs:
           if (-not $p.WaitForExit(150000)) { $p.Kill(); Get-Content $log -ErrorAction SilentlyContinue; throw "app did not finish its self-test in time" }
           Get-Content $log
           if (-not (Select-String -Path $log -Pattern "SELFTEST OK" -Quiet)) { throw "window did not load" }
+          if (-not (Select-String -Path $log -Pattern "SELFTEST ffmpeg OK" -Quiet)) { throw "video encoder or Pillow missing from the build" }
+
+      - name: "Test: Condense over a real Windows network share (SMB)"
+        run: |
+          New-Item -ItemType Directory -Force C:\drshare | Out-Null
+          New-SmbShare -Name drshare -Path C:\drshare -FullAccess Everyone | Out-Null
+          python tests\test_condense.py C:\drshare\lib "\\localhost\drshare\lib"
+          if ($LASTEXITCODE -ne 0) { throw "condense test failed" }
 
       - name: Build the installer
         run: |

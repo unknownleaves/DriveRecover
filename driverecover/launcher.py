@@ -267,6 +267,13 @@ def _main(argv=None):
                         while not app.pinged and time.time() - t0 < 90:
                             time.sleep(0.5)
                         log("SELFTEST OK window loaded" if app.pinged else "SELFTEST FAIL window did not load in 90 s")
+                        try:
+                            from . import condense
+                            ff = condense._ffmpeg()
+                            from PIL import Image  # noqa: F401
+                            log(f"SELFTEST ffmpeg {'OK ' + ff if ff and os.path.exists(ff) else 'MISSING'}; Pillow OK")
+                        except Exception as e:
+                            log(f"SELFTEST condense components MISSING: {e!r}")
                         if selftest == "hold":
                             time.sleep(45)
                         try:

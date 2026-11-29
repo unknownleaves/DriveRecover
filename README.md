@@ -6,7 +6,30 @@ Recover deleted files, image failing drives, and securely wipe drives on Windows
 - **Analyze:** a sector map shows how much of the drive still holds data and how much is empty or wiped, so you know what to expect before recovering.
 - **Create image:** copies a failing drive to one file, skipping unreadable sectors, so you can recover from the copy.
 - **Clean free space:** overwrites the empty space on a drive you still use, where deleted files still live, without touching your current files. It can also securely delete chosen files and prove their old sectors no longer hold the data.
+- **Condense:** frees space on a folder or network share (`\\\\SERVER\\Share`). It removes duplicates, shrinks photos and videos, compresses files in place, and packs old folders into archives. Everything is verified before replacing, keeps file dates, and is logged.
 - **Secure wipe:** 1–35 passes, then reads the last pass back to verify it. It refuses to wipe the drive your computer is running from, and you have to type a phrase like `WIPE DISK 1` to confirm.
+
+## Condense a server or folder
+
+Type a network path like `\\\\SERVER\\Share\\Photos`, or a mapped drive like `Z:\\Photos`, and click **Scan**. DriveRecover shows how much each method would save before anything changes:
+
+| Method | What it does | Typical savings |
+|---|---|---|
+| Remove duplicate files | Deletes byte-identical copies, keeping the oldest | Often the biggest win in photo libraries |
+| Shrink photos | Re-encodes JPEGs, keeping EXIF data (date, camera, GPS), orientation and file dates | 20-60% per photo |
+| Shrink videos | Re-encodes to H.264 (plays everywhere) or H.265 (smaller), keeping resolution, audio and recording date | 30-70% for phone videos |
+| Compress in place | Lossless NTFS compression; files open normally | Documents, logs, RAW and WAV files; nothing for JPEG/MP4 |
+| Pack old folders | Zips folders untouched for N months | Same as above; skipped when it wouldn't help |
+
+Before replacing anything, DriveRecover checks the new version:
+- a re-encoded photo has to open correctly
+- a re-encoded video has to have the same length
+- archives have to pass a CRC check
+- the new file has to be at least 10% smaller
+
+It's then swapped in atomically. Every action goes to a CSV log in `Documents\\DriveRecover Reports`.
+
+Shrinking photos and videos replaces the originals. At High quality the difference isn't visible, but back up anything irreplaceable first. If the share asks for a password, DriveRecover asks for it.
 
 ## Clean free space (protect a drive you keep using)
 

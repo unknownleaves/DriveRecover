@@ -162,7 +162,7 @@ function Install-DriveRecover {
     $VPy = Join-Path $Venv 'Scripts\python.exe'
     $ErrorActionPreference = 'Continue'
     & $VPy -m pip install --disable-pip-version-check --upgrade pip 2>&1 | Out-Null
-    & $VPy -m pip install --disable-pip-version-check pyinstaller pywebview 2>&1 | ForEach-Object { "$_" } | Select-String -Pattern 'error|Successfully' | Out-Host
+    & $VPy -m pip install --disable-pip-version-check pyinstaller pywebview pillow imageio-ffmpeg 2>&1 | ForEach-Object { "$_" } | Select-String -Pattern 'error|Successfully' | Out-Host
     $pipOk = ($LASTEXITCODE -eq 0)
     $ErrorActionPreference = 'Stop'
     if (-not $pipOk) { throw 'Could not install PyInstaller and pywebview (check your internet connection).' }
@@ -185,6 +185,7 @@ function Install-DriveRecover {
             --name $AppName --icon (Join-Path $Src 'assets\icon.ico') `
             --add-data "$(Join-Path $Src 'driverecover\ui');driverecover\ui" `
             --collect-all webview --collect-all clr_loader --collect-all pythonnet --hidden-import clr `
+            --collect-all imageio_ffmpeg --hidden-import PIL `
             --distpath $Dist --workpath (Join-Path $Work 'build') --specpath $Work `
             --log-level ERROR (Join-Path $Src 'DriveRecover.py') 2>&1 | ForEach-Object { "$_" } | Out-Host
         $buildOk = ($LASTEXITCODE -eq 0)
@@ -236,7 +237,7 @@ Write-Host '$AppName has been removed.'
     $size = [int]((Get-ChildItem $InstallDir -Recurse | Measure-Object Length -Sum).Sum / 1KB)
     $props = @{
         DisplayName     = $AppName
-        DisplayVersion  = '1.3.0'
+        DisplayVersion  = '1.4.0'
         Publisher       = 'DriveRecover'
         DisplayIcon     = $Icon
         InstallLocation = $InstallDir

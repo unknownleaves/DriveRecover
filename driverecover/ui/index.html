@@ -17,7 +17,8 @@
 }
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:14px/1.45 var(--sans)}
-button,input{font:inherit;color:inherit}
+button,input,select{font:inherit;color:inherit}
+select.input{background:var(--bg);color:var(--text)}
 button{cursor:pointer}
 button:disabled{cursor:not-allowed}
 :focus-visible{outline:2px solid var(--teal);outline-offset:2px}
@@ -104,6 +105,7 @@ td{padding:8px 10px;border-bottom:1px solid #1E242D}
 .banner{display:flex;gap:12px;align-items:center;padding:10px 20px;background:var(--amber-bg);border-bottom:1px solid var(--amber-line);color:var(--amber-text);font-size:13px;flex-wrap:wrap}
 .banner button{margin-left:auto}
 label.check{display:flex;gap:10px;align-items:flex-start;font-size:13px;color:var(--soft)}
+select.input option{background:#0E1116;color:#E6EDF3}
 label.check input{width:18px;height:18px;margin:1px 0 0;accent-color:#F87171}
 @media (max-width:900px){aside{width:240px}.tiles,.opts{grid-template-columns:repeat(2,minmax(0,1fr))}}
 </style>
@@ -117,6 +119,7 @@ label.check input{width:18px;height:18px;margin:1px 0 0;accent-color:#F87171}
       <button data-page="recover">Recover</button>
       <button data-page="image">Create image</button>
       <button data-page="free">Clean free space</button>
+      <button data-page="condense">Condense</button>
       <button data-page="wipe" class="danger">Secure wipe</button>
     </nav>
     <div class="hstatus" id="hstatus"></div>
@@ -139,7 +142,7 @@ label.check input{width:18px;height:18px;margin:1px 0 0;accent-color:#F87171}
 const TOKEN = new URLSearchParams(location.hash.slice(1)).get("t") || "";
 const S = {sources: [], sel: null, page: "recover", job: null, files: [], analyses: {}, admin: true,
            system: "", demo: false, out: "", dest: "", types: {Photos:1, Documents:1, Videos:1, Audio:1, Other:1},
-           freeVerify: true, freeNames: true, freeTrim: true, shred: {}, volumes: null, vol: null, passes: 1, custom: 10, verify: true, verifyEach: false, finalZero: true, removeHpa: true, checks: {}, proof: {}, confirm: "", ssdAck: false, showCarve: false, eraseHelp: {}};
+           croot: "", cpp: "high", cvp: "high", cvc: "h264", cmonths: 24, cond: null, csel: {duplicates: 1, photos: 1, videos: 1, compress: 1, archives: 0}, freeVerify: true, freeNames: true, freeTrim: true, shred: {}, volumes: null, vol: null, passes: 1, custom: 10, verify: true, verifyEach: false, finalZero: true, removeHpa: true, checks: {}, proof: {}, confirm: "", ssdAck: false, showCarve: false, eraseHelp: {}};
 const COLORS = {data: "#2DD4BF", random: "#8B5CF6", zero: "#2A313B", wiped: "#FCD34D"};
 const GROUPS = {Photos: ["jpg","png","gif","bmp","webp","heic"], Documents: ["pdf","docx","xlsx","pptx","doc","xls","ppt","epub","msg"],
                 Videos: ["mp4","mov","avi"], Audio: ["mp3","wav","m4a"], Other: ["zip","jar","sqlite","ole"]};
@@ -185,7 +188,9 @@ const label = (d) => (S.system === "windows" && d.number != null && !d.image ? "
 // ------------------------------------------------------------------ render
 function renderChrome(){
   document.querySelectorAll("nav button").forEach(b => b.setAttribute("aria-current", b.dataset.page === S.page ? "page" : "false"));
-  $("#hstatus").innerHTML = S.page === "free"
+  $("#hstatus").innerHTML = S.page === "condense"
+    ? `${icon("shield", "#2DD4BF", 16)} Verified before anything is replaced`
+    : S.page === "free"
     ? `${icon("shield", "#2DD4BF", 16)} Your existing files are never touched`
     : S.page === "wipe"
     ? `${icon("warn", "#FCA5A5", 16)} Writes to the selected drive`
@@ -334,6 +339,83 @@ function pageImage(d){
     <label for="dest" class="muted" style="font-size:13px">Save image as (needs ${human(d.size)} free on a different drive)</label>
     <div class="field"><input class="input mono" id="dest" value="${esc(S.dest)}" placeholder="${S.system === "windows" ? "D:\\drive.img" : "/media/backup/drive.img"}" spellcheck="false"><button class="btn" id="browsedest">Browse…</button></div>
     <div class="row"><button class="btn primary" id="goimg">Create image</button></div></section>`;
+  return html;
+}
+
+// --------------------------------------------------------------- condense
+const CMETH = {
+  duplicates: {t: "Remove duplicate files", d: "Byte-identical copies. The oldest copy is kept; the extras are deleted."},
+  photos: {t: "Shrink photos", d: "Re-encodes JPEGs. Keeps EXIF (date, camera, GPS), orientation and file dates."},
+  videos: {t: "Shrink videos", d: "Re-encodes MP4/MOV/MKV. Keeps resolution, audio, length and recording date."},
+  compress: {t: "Compress in place", d: "Lossless NTFS compression — files open normally. Little effect on photos and videos (already compressed)."},
+  archives: {t: "Pack old folders into .zip", d: "Top-level folders untouched for a long time. Little effect on photos and videos."}
+};
+function pageCondense(){
+  const j = S.job && (S.job.kind === "condense" || S.job.kind === "condense-scan") ? S.job : null;
+  const c = S.cond;
+  let html = `<div><h1>Condense</h1><p class="muted" style="margin:8px 0 0;max-width:780px">Frees up space on a folder or network share — for example your server at <span class="mono">\\\\SERVER\\Share</span>. Every change is verified before the original is replaced, file dates are kept, and everything is written to a log.</p></div>`;
+  if (j && j.state === "running"){
+    const p = j.progress || {};
+    if (j.kind === "condense-scan"){
+      const what = p.phase === "listing" ? `Listing files… ${(p.files || 0).toLocaleString()} found (${human(p.bytes || 0)})` : p.phase === "duplicates" ? `Checking for duplicates… ${p.done || 0}/${p.total || 0}` : p.phase === "photos" ? "Measuring photo savings on a sample…" : p.phase === "videos" ? `Reading videos… ${p.done || 0}/${p.total || 0}` : "Scanning…";
+      return html + `<div class="card" style="display:flex;flex-direction:column;gap:12px"><strong>${esc(what)}</strong><div class="mono muted" style="font-size:12px">${esc(j.meta.root)}</div><div class="row"><button class="btn" id="cancel">Cancel</button></div></div>`;
+    }
+    const pct = p.total ? (p.done + (p.file_pct || 0) / 100) / p.total * 100 : 0;
+    html += `<div class="card" style="display:flex;flex-direction:column;gap:12px">
+      <div class="row between"><strong style="font-size:15px">${esc((CMETH[p.step] || {}).t || "Starting")} ${p.total ? `— ${p.done}/${p.total}` : ""}</strong><span class="muted" style="font-size:13px">step ${(p.step_index || 0) + 1} of ${p.steps || 1} · saved so far ${human(p.saved_total || 0)}</span></div>
+      <div class="bar" role="progressbar" aria-valuenow="${pct.toFixed(0)}" aria-valuemin="0" aria-valuemax="100" aria-label="Condense progress"><div style="width:${pct}%"></div></div>
+      <div class="mono muted" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.current || "")}</div>
+      <div class="row"><button class="btn" id="cancel">Stop</button></div></div>
+      <div class="note warn">${icon("warn", "#FCD34D", 20)}<div>Stopping is safe: files already done stay condensed, the file in progress is left untouched.</div></div>`;
+    return html;
+  }
+  if (j && j.kind === "condense" && j.state !== "running"){
+    const r = j.result || {};
+    if (j.state === "done" || j.state === "cancelled"){
+      html += `<div class="note good">${icon("check", "#5EEAD4", 22)}<div><strong>${j.state === "cancelled" ? "Stopped." : "Done."} Saved ${human(r.saved || 0)}.</strong></div></div>
+      <section class="card"><table style="font-size:13px"><thead><tr><th>Method</th><th>Changed</th><th>Skipped</th><th>Saved</th><th>Problems</th></tr></thead><tbody>
+      ${Object.entries(r.steps || {}).map(([k, v]) => `<tr><td>${esc(CMETH[k].t)}</td><td>${v.changed}</td><td>${v.skipped}</td><td>${human(v.saved)}</td><td style="font-size:12px">${v.errors.length ? esc(v.errors.slice(0, 3).join(" · ")) + (v.errors.length > 3 ? ` (+${v.errors.length - 3} more in the log)` : "") : "—"}</td></tr>`).join("")}
+      </tbody></table></section>
+      <div class="row"><button class="btn primary" id="openlog">Open log</button><button class="btn" id="cagain">Scan again</button></div>`;
+      return html;
+    }
+    html += `<div class="note bad">${icon("x", "#FCA5A5", 22)}<div>${esc(j.error)}</div></div>`;
+  }
+  const scanErr = j && j.kind === "condense-scan" && j.state === "error" ? j.error : "";
+  html += `<section class="card" aria-label="Folder" style="display:flex;flex-direction:column;gap:12px">
+    <label for="croot" class="muted" style="font-size:13px">Folder or network path</label>
+    <div class="field"><input class="input mono" id="croot" value="${esc(S.croot)}" placeholder="\\\\SERVER\\Share\\Photos" spellcheck="false"><button class="btn" id="cbrowse">Browse…</button><button class="btn primary" id="cscan">Scan</button></div>
+    <div class="row" style="gap:18px;font-size:13px">
+      <label>Photo quality <select id="cpp" class="input" style="height:34px;min-width:0;flex:none">${Object.entries({high: "High (looks identical)", balanced: "Balanced (max 4096 px)", small: "Smallest (max 3000 px)"}).map(([k, v]) => `<option value="${k}" ${S.cpp === k ? "selected" : ""}>${v}</option>`).join("")}</select></label>
+      <label>Video quality <select id="cvp" class="input" style="height:34px;min-width:0;flex:none">${Object.entries({high: "High", balanced: "Balanced", small: "Smallest"}).map(([k, v]) => `<option value="${k}" ${S.cvp === k ? "selected" : ""}>${v}</option>`).join("")}</select></label>
+      <label>Video format <select id="cvc" class="input" style="height:34px;min-width:0;flex:none"><option value="h264" ${S.cvc === "h264" ? "selected" : ""}>H.264 — plays everywhere</option><option value="h265" ${S.cvc === "h265" ? "selected" : ""}>H.265 — smaller, needs HEVC support</option></select></label>
+      <label>Archive folders untouched for <input id="cmonths" type="number" min="1" max="240" value="${S.cmonths}" class="input" style="height:34px;width:70px;min-width:0;flex:none"> months</label>
+    </div>
+    ${scanErr ? `<div class="note bad" style="padding:10px 12px">${icon("x", "#FCA5A5", 18)}<div>${esc(scanErr)}</div></div>` : ""}
+    ${scanErr && /Access denied/.test(scanErr) ? `<div class="field"><input class="input" id="cuser" placeholder="Username (e.g. SERVER\\you)" autocomplete="off"><input class="input" id="cpass" type="password" placeholder="Password" autocomplete="off"><button class="btn" id="cconnect">Connect</button></div>` : ""}
+  </section>`;
+  if (c){
+    const M = c.methods;
+    const total = Object.keys(CMETH).filter(k => S.csel[k] && !(k === "compress" && !M[k].available)).reduce((a, k) => a + (M[k].estimate || 0), 0);
+    html += `<div class="tiles" style="grid-template-columns:repeat(3,minmax(0,1fr))">
+      <div class="tile"><div class="k">Files scanned</div><div class="v">${c.files.toLocaleString()}</div></div>
+      <div class="tile"><div class="k">Total size</div><div class="v">${human(c.bytes)}</div></div>
+      <div class="tile"><div class="k">Estimated savings (selected)</div><div class="v" style="color:#5EEAD4">${human(total)}</div></div></div>`;
+    const extra = (k, m) => k === "duplicates" ? `${m.count.toLocaleString()} extra copies in ${m.groups.toLocaleString()} group(s)` :
+      k === "videos" ? `${m.count} video(s) worth shrinking${m.already_small ? ` · ${m.already_small} already small` : ""}${m.hdr_skipped ? ` · ${m.hdr_skipped} HDR skipped (pick H.265 to include)` : ""}${!m.ffmpeg ? " · video encoder missing" : ""}` :
+      k === "photos" ? `${m.count.toLocaleString()} JPEG(s), ${human(m.bytes)} · estimate measured on ${m.sampled} sample(s)` :
+      k === "compress" ? (m.available ? `${m.count.toLocaleString()} compressible file(s), ${human(m.bytes)}` : "Needs Windows and an NTFS share") :
+      `${m.count} folder(s) worth packing of ${m.folders_old} untouched for ${m.months}+ months`;
+    html += `<section class="card" aria-label="Ways to condense" style="display:flex;flex-direction:column;gap:4px">${Object.keys(CMETH).map(k => {
+      const m = M[k]; const off = !m.count || (k === "compress" && !m.available);
+      return `<label class="check" style="padding:10px 4px;border-bottom:1px solid #1E242D;align-items:center"><input type="checkbox" data-cm="${k}" ${S.csel[k] && !off ? "checked" : ""} ${off ? "disabled" : ""}>
+        <span style="flex:1"><strong style="color:#E6EDF3">${CMETH[k].t}</strong><br><span>${CMETH[k].d}</span><br><span class="muted">${esc(extra(k, m))}</span></span>
+        <span class="mono" style="font-size:15px;color:${m.estimate ? "#5EEAD4" : "#9AA4B2"}">${m.estimate ? "−" + human(m.estimate) : "—"}</span></label>`; }).join("")}</section>`;
+    if (M.duplicates.examples && M.duplicates.examples.length && S.csel.duplicates) html += `<details class="card"><summary style="cursor:pointer">Largest duplicates</summary><table style="font-size:12px;margin-top:8px"><tbody>${M.duplicates.examples.map(e => `<tr><td class="mono">keep ${esc(e.keep)}<br>remove ${e.remove.map(esc).join("<br>remove ")}</td><td>${human(e.size)}</td></tr>`).join("")}</tbody></table></details>`;
+    const lossy = (S.csel.photos && M.photos.count) || (S.csel.videos && M.videos.count);
+    html += `${lossy ? `<div class="note warn">${icon("warn", "#FCD34D", 20)}<div>Shrinking photos and videos <strong style="color:#FCD34D">replaces the originals</strong> with re-encoded versions. At High quality the difference isn't visible, but it can't be undone. Back up anything irreplaceable first.</div></div>` : ""}
+    <div class="row"><button class="btn primary" id="capply" ${total ? "" : "disabled"}>Condense — save about ${human(total)}</button></div>`;
+  }
   return html;
 }
 
@@ -499,6 +581,7 @@ function render(){
   const m = $("#main");
   const keep = document.activeElement && document.activeElement.id;
   const caret = keep && document.activeElement.selectionStart;
+  if (S.page === "condense"){ m.innerHTML = `<div class="wrap">${pageCondense()}</div>`; bind(); if (keep){ const el = document.getElementById(keep); if (el){ el.focus(); try { if (caret != null) el.setSelectionRange(caret, caret); } catch(e){} } } return; }
   if (!d){ m.innerHTML = `<div class="empty">${icon("HDD", "#9AA4B2", 40)}<div>Select a drive on the left, or open a disk image.</div></div>`; return; }
   if (d.ssd && (!d.image || d.demo) && S.page === "wipe" && !S.eraseHelp[d.id]){
     S.eraseHelp[d.id] = "…";
@@ -571,6 +654,23 @@ function bind(){
     S.job = await api("/api/freespace", {volume: S.vol, verify: S.freeVerify, clear_names: S.freeNames, trim: S.freeTrim});
     S.shred[S.vol] = []; render(); poll();
   }));
+  on("croot", e => S.croot = e.target.value, "input");
+  on("cpp", e => { S.cpp = e.target.value; S.cond = null; render(); }, "change");
+  on("cvp", e => { S.cvp = e.target.value; S.cond = null; render(); }, "change");
+  on("cvc", e => { S.cvc = e.target.value; S.cond = null; render(); }, "change");
+  on("cmonths", e => { S.cmonths = Math.max(1, +e.target.value || 24); S.cond = null; render(); }, "change");
+  on("cbrowse", () => act(async () => { const r = await api("/api/pick", {kind: "folder"}); if (r.path){ S.croot = r.path; render(); } }));
+  on("cscan", () => act(async () => { S.cond = null; S.job = await api("/api/condense/scan", {root: S.croot, months: S.cmonths, photo_preset: S.cpp, video_preset: S.cvp, video_codec: S.cvc}); render(); poll(); }));
+  on("cconnect", () => act(async () => { await api("/api/condense/connect", {root: S.croot, user: $("#cuser").value, password: $("#cpass").value}); S.job = await api("/api/condense/scan", {root: S.croot, months: S.cmonths, photo_preset: S.cpp, video_preset: S.cvp, video_codec: S.cvc}); render(); poll(); }));
+  document.querySelectorAll("[data-cm]").forEach(b => b.onchange = () => { S.csel[b.dataset.cm] = b.checked ? 1 : 0; render(); });
+  on("capply", () => act(async () => {
+    const methods = Object.keys(CMETH).filter(k => S.csel[k] && S.cond.methods[k].count && !(k === "compress" && !S.cond.methods[k].available));
+    const lossy = methods.includes("photos") || methods.includes("videos");
+    if (!confirm(`Condense ${S.cond.root} now?\n\n` + methods.map(k => "• " + CMETH[k].t).join("\n") + (lossy ? "\n\nShrunk photos and videos replace the originals — this can't be undone." : ""))) return;
+    S.job = await api("/api/condense/apply", {methods}); S.cond = null; render(); poll();
+  }));
+  on("openlog", () => act(() => api("/api/open-file", {path: S.job.result.log})));
+  on("cagain", () => { S.job = null; render(); });
   on("openreport", () => act(() => api("/api/open-file", {path: S.job.result.report})));
   on("openreports", () => act(() => api("/api/open-folder", {path: S.job.result.report.replace(/[\\/][^\\/]*$/, "")})));
   on("ssdack", e => { S.ssdAck = e.target.checked; render(); }, "change");
@@ -593,6 +693,7 @@ async function poll(){
       if (j.files && j.files.length) S.files.push(...j.files);
       S.job = j;
       if (j.kind === "analyze" && j.state === "done") S.analyses[j.meta.source] = j.result;
+      if (j.kind === "condense-scan" && j.state === "done") S.cond = j.result;
       render();
     }
     if (S.job && S.job.kind === "freespace" && S.job.state !== "running"){ S.volumes = null; }

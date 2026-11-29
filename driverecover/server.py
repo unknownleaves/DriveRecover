@@ -16,9 +16,9 @@ from importlib import resources
 
 import time as _time
 
-from . import core, disks, drivecheck, evidence, freespace, report
+from . import condense, core, disks, drivecheck, evidence, freespace, report
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 
 
 def _ui_dir():
@@ -63,6 +63,7 @@ class App:
         self.evidence = {}    # source id -> list of proof-file records
         self.shred = {}       # volume id -> files to securely delete
         self.on_focus = None  # set by the launcher: bring the window to the front
+        self.condense_scan = None
         self.pinged = False
         self._disks = []
         self.disk_error = None
@@ -349,6 +350,60 @@ def do_freespace(app, body):
                                    "fs": v.get("fs"), "files": len(files)}, run)
 
 
+# --------------------------------------------------------------------- condense
+def _condense_summary(r):
+    out = {k: v for k, v in r.items() if k != "methods"}
+    out["methods"] = {}
+    for k, v in r["methods"].items():
+        out["methods"][k] = {x: y for x, y in v.items() if x != "items"}
+    return out
+
+
+def _share_error(e, root):
+    if isinstance(e, PermissionError) or getattr(e, "winerror", None) in (5, 86, 1326, 1244):
+        return ValueError(f"Access denied to {root}. Enter the share's username and password below, then scan again.")
+    if isinstance(e, FileNotFoundError) or getattr(e, "winerror", None) in (2, 3, 53, 67, 1231):
+        return ValueError(f"Can't reach {root}. Check the path (for example \\\\SERVER\\Share\\Photos) and that "
+                          "the server is on.")
+    return e
+
+
+def do_condense_scan(app, body):
+    root = condense.resolve_path(body.get("root") or "")
+    if not root:
+        raise ValueError("Enter the folder or network path to condense.")
+    opts = dict(archive_months=int(body.get("months", 24)), photo_preset=body.get("photo_preset", "high"),
+                video_preset=body.get("video_preset", "high"), video_codec=body.get("video_codec", "h264"))
+
+    def run(job, p, f):
+        try:
+            r = condense.scan(root, progress=p, cancel=job.cancel, **opts)
+        except (OSError, FileNotFoundError) as e:
+            raise _share_error(e, root)
+        r["options"] = opts
+        app.condense_scan = r
+        return _condense_summary(r)
+    return app.start("condense-scan", {"source": "condense", "root": root}, run)
+
+
+def do_condense_apply(app, body):
+    r = app.condense_scan
+    if not r:
+        raise ValueError("Scan the folder first.")
+    methods = [m for m in body.get("methods", []) if m in r["methods"]]
+    if not methods:
+        raise ValueError("Choose at least one way to condense.")
+    o = r.get("options", {})
+    log_dir = default_report_dir()
+
+    def run(job, p, f):
+        res = condense.apply(r, methods, o.get("photo_preset", "high"), o.get("video_preset", "high"),
+                             o.get("video_codec", "h264"), log_dir=log_dir, progress=p, cancel=job.cancel)
+        app.condense_scan = None
+        return res
+    return app.start("condense", {"source": "condense", "root": r["root"], "methods": methods}, run)
+
+
 # --------------------------------------------------------------------- HTTP
 def make_handler(app, port_ref):
     ui = _ui_dir()
@@ -435,6 +490,13 @@ def make_handler(app, port_ref):
                     if ok:
                         threading.Timer(1.5, lambda: os._exit(0)).start()
                     return self._send(200, {"ok": ok})
+                if path == "/api/condense/scan":
+                    return self._send(200, do_condense_scan(app, body).snapshot())
+                if path == "/api/condense/apply":
+                    return self._send(200, do_condense_apply(app, body).snapshot())
+                if path == "/api/condense/connect":
+                    condense.connect_share(condense.resolve_path(body["root"]), body.get("user", ""), body.get("password", ""))
+                    return self._send(200, {"ok": True})
                 if path == "/api/focus":
                     if app.on_focus:
                         app.on_focus()

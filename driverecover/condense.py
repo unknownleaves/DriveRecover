@@ -1,0 +1,711 @@
+"""
+Condense: reclaim space on a folder or network share (\\\\SERVER\\Share) by
+  - removing duplicate files (byte-identical; one copy always kept)
+  - shrinking photos (JPEG re-encode) and videos (H.264/H.265 re-encode)
+  - compressing files in place (NTFS compression - lossless, files open normally)
+  - packing old folders into .zip archives
+
+Every change is verified before the original is replaced, timestamps are preserved,
+and every action is written to a CSV log.
+"""
+
+import csv
+import hashlib
+import io
+import os
+import random
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+import zipfile
+import zlib
+from collections import defaultdict
+
+from .core import Cancelled, Rate, human
+
+IS_WINDOWS = os.name == "nt"
+NO_WINDOW = 0x08000000 if IS_WINDOWS else 0
+
+PHOTO_EXT = {".jpg", ".jpeg"}
+VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv"}
+MEDIA_EXT = PHOTO_EXT | VIDEO_EXT | {
+    ".heic", ".heif", ".avif", ".webp", ".png", ".gif", ".avi", ".wmv", ".3gp", ".mts", ".m2ts", ".webm",
+    ".mp3", ".aac", ".m4a", ".ogg", ".opus", ".flac"}
+COMPRESSED_EXT = MEDIA_EXT | {
+    ".zip", ".7z", ".rar", ".gz", ".bz2", ".xz", ".zst", ".cab", ".msi", ".iso", ".dmg",
+    ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".epub", ".jar", ".apk", ".pdf"}
+SKIP_DIRS = {"$recycle.bin", "system volume information", "#recycle", "@eadir", "#snapshot", ".snapshot",
+             "~snapshot", "@recycle", ".recycle", "recycler"}
+TMP_SUFFIX = ".drtmp"
+
+PHOTO_PRESETS = {
+    "high": {"quality": 90, "max_side": None, "label": "High quality (looks identical)"},
+    "balanced": {"quality": 85, "max_side": 4096, "label": "Balanced (max 4096 px)"},
+    "small": {"quality": 80, "max_side": 3000, "label": "Smallest (max 3000 px)"},
+}
+VIDEO_CRF = {"h264": {"high": 20, "balanced": 23, "small": 26}, "h265": {"high": 24, "balanced": 27, "small": 30}}
+# rough H.264 bitrates (bits/s) produced at the "high" preset, by vertical resolution
+H264_TARGET = [(2160, 22e6), (1440, 13e6), (1080, 8e6), (720, 4.5e6), (0, 2.2e6)]
+PRESET_SCALE = {"high": 1.0, "balanced": 0.65, "small": 0.45}
+
+
+# --------------------------------------------------------------------- helpers
+def resolve_path(p):
+    """Mapped drive letters aren't visible to an elevated app: turn Z:\\x into \\\\server\\share\\x."""
+    p = p.strip().strip('"')
+    if IS_WINDOWS and re.match(r"^[A-Za-z]:", p) and not os.path.exists(p[:2] + "\\"):
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, rf"Network\{p[0].upper()}") as k:
+                remote = winreg.QueryValueEx(k, "RemotePath")[0]
+            return remote.rstrip("\\") + p[2:]
+        except OSError:
+            pass
+    return p
+
+
+def connect_share(root, user, password):
+    """Windows: authenticate to \\\\server\\share for this session (net use, not saved)."""
+    m = re.match(r"^(\\\\[^\\]+\\[^\\]+)", root)
+    if not IS_WINDOWS or not m:
+        raise ValueError("Credentials are only needed for Windows network paths like \\\\SERVER\\Share.")
+    r = subprocess.run(["net", "use", m.group(1), password, f"/user:{user}", "/persistent:no"],
+                       capture_output=True, text=True, creationflags=NO_WINDOW, timeout=60)
+    if r.returncode != 0:
+        raise ValueError((r.stderr or r.stdout).strip() or "Couldn't connect.")
+
+
+def _ffmpeg():
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return shutil.which("ffmpeg")
+
+
+def set_times(path, st):
+    """Restore modified/accessed time (and creation time on Windows)."""
+    try:
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    except OSError:
+        pass
+    if IS_WINDOWS:
+        try:
+            import ctypes
+            from ctypes import wintypes as wt
+            k = ctypes.WinDLL("kernel32", use_last_error=True)
+            k.CreateFileW.restype = wt.HANDLE
+            k.CreateFileW.argtypes = [wt.LPCWSTR, wt.DWORD, wt.DWORD, ctypes.c_void_p, wt.DWORD, wt.DWORD, wt.HANDLE]
+            ft = wt.FILETIME()
+            v = int(st.st_ctime * 10_000_000) + 116444736000000000   # st_ctime = creation on Windows
+            ft.dwLowDateTime, ft.dwHighDateTime = v & 0xFFFFFFFF, v >> 32
+            h = k.CreateFileW(path, 0x100, 7, None, 3, 0x02000000, None)  # FILE_WRITE_ATTRIBUTES
+            if h not in (None, wt.HANDLE(-1).value):
+                k.SetFileTime(h, ctypes.byref(ft), None, None)
+                k.CloseHandle(h)
+        except Exception:
+            pass
+
+
+def _replace(path, new_path_or_bytes, st):
+    """Write the new version next to the original, check it, then swap it in atomically."""
+    tmp = path + TMP_SUFFIX
+    if isinstance(new_path_or_bytes, (bytes, bytearray)):
+        with open(tmp, "wb") as f:
+            f.write(new_path_or_bytes)
+            f.flush()
+            os.fsync(f.fileno())
+        expect = len(new_path_or_bytes)
+    else:
+        shutil.copyfile(new_path_or_bytes, tmp)
+        expect = os.path.getsize(new_path_or_bytes)
+    if os.path.getsize(tmp) != expect:
+        os.remove(tmp)
+        raise OSError("copy to the share was incomplete")
+    os.replace(tmp, path)
+    set_times(path, st)
+
+
+# --------------------------------------------------------------------- scan
+def walk(root, cancel, progress):
+    files, n, nbytes = [], 0, 0
+    stack = [root]
+    while stack:
+        if cancel.is_set():
+            raise Cancelled()
+        d = stack.pop()
+        try:
+            it = os.scandir(d)
+        except OSError:
+            continue
+        with it:
+            for e in it:
+                try:
+                    if e.is_dir(follow_symlinks=False):
+                        if e.name.lower() not in SKIP_DIRS and not e.name.startswith("DriveRecover-"):
+                            stack.append(e.path)
+                    elif e.is_file(follow_symlinks=False):
+                        if e.name.endswith(TMP_SUFFIX):
+                            continue
+                        st = e.stat(follow_symlinks=False)
+                        files.append((e.path, st.st_size, st.st_mtime))
+                        n += 1
+                        nbytes += st.st_size
+                        if n % 500 == 0:
+                            progress({"phase": "listing", "files": n, "bytes": nbytes})
+                except OSError:
+                    continue
+    return files
+
+
+def _quick_hash(path, size):
+    h = hashlib.blake2b(digest_size=16)
+    with open(path, "rb") as f:
+        h.update(f.read(65536))
+        if size > 131072:
+            f.seek(size - 65536)
+            h.update(f.read(65536))
+    return h.digest()
+
+
+def _full_hash(path, cancel):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            if cancel.is_set():
+                raise Cancelled()
+            b = f.read(4 << 20)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
+
+
+def find_duplicates(files, cancel, progress):
+    by_size = defaultdict(list)
+    for p, s, m in files:
+        if s >= 1024:
+            by_size[s].append((p, s, m))
+    cands = [g for g in by_size.values() if len(g) > 1]
+    total = sum(len(g) for g in cands)
+    done = 0
+    groups = []
+    for g in cands:
+        qh = defaultdict(list)
+        for f in g:
+            try:
+                qh[_quick_hash(f[0], f[1])].append(f)
+            except OSError:
+                pass
+            done += 1
+            if done % 50 == 0:
+                progress({"phase": "duplicates", "done": done, "total": total})
+        for sub in qh.values():
+            if len(sub) < 2:
+                continue
+            fh = defaultdict(list)
+            for f in sub:
+                try:
+                    fh[_full_hash(f[0], cancel)].append(f)
+                except OSError:
+                    pass
+            for h, same in fh.items():
+                if len(same) > 1:
+                    # keep the oldest copy (ties: shortest path)
+                    same.sort(key=lambda f: (f[2], len(f[0]), f[0]))
+                    groups.append({"hash": h, "size": same[0][1], "keep": same[0][0],
+                                   "remove": [f[0] for f in same[1:]]})
+    return groups
+
+
+def _probe(path):
+    """Duration (s), bitrate (bps), video codec, height, HDR flag, audio codec - from ffmpeg's header read."""
+    ff = _ffmpeg()
+    if not ff:
+        return None
+    r = subprocess.run([ff, "-hide_banner", "-nostdin", "-i", path], capture_output=True, text=True,
+                       errors="replace", creationflags=NO_WINDOW, timeout=120)
+    t = r.stderr
+    m = re.search(r"Duration: (\d+):(\d+):([\d.]+)", t)
+    if not m:
+        return None
+    dur = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+    br = re.search(r"bitrate: (\d+) kb/s", t)
+    v = re.search(r"Stream #\S+.*?Video: (\w+)([^\n]*)", t)
+    a = re.search(r"Stream #\S+.*?Audio: (\w+)", t)
+    if not v:
+        return None
+    vline = v.group(2)
+    res = re.search(r"(\d{2,5})x(\d{2,5})", vline)
+    w, h = (int(res.group(1)), int(res.group(2))) if res else (0, 0)
+    return {"duration": dur, "bitrate": int(br.group(1)) * 1000 if br else 0, "vcodec": v.group(1),
+            "width": w, "height": h, "short": min(w, h) if w and h else h,
+            "hdr": any(x in vline for x in ("smpte2084", "arib-std-b67", "bt2020")),
+            "acodec": a.group(1) if a else None}
+
+
+def _target_bitrate(short_side, preset, codec):
+    base = next(b for lim, b in H264_TARGET if short_side >= lim)
+    return base * PRESET_SCALE[preset] * (0.6 if codec == "h265" else 1.0)
+
+
+def _encode_photo(data, preset):
+    from PIL import Image
+    p = PHOTO_PRESETS[preset]
+    im = Image.open(io.BytesIO(data))
+    im.load()
+    if im.format != "JPEG":
+        return None, "not a JPEG"
+    exif = im.info.get("exif")
+    icc = im.info.get("icc_profile")
+    resized = False
+    if p["max_side"] and max(im.size) > p["max_side"]:
+        r = p["max_side"] / max(im.size)
+        im = im.resize((max(1, round(im.size[0] * r)), max(1, round(im.size[1] * r))), Image.LANCZOS)
+        resized = True
+    if im.mode not in ("RGB", "L", "CMYK"):
+        im = im.convert("RGB")
+    kw = {"quality": p["quality"], "optimize": True, "progressive": True}
+    if exif:
+        kw["exif"] = exif
+    if icc:
+        kw["icc_profile"] = icc
+    kw["subsampling"] = "keep" if not resized and preset == "high" else 2
+    out = io.BytesIO()
+    try:
+        im.save(out, "JPEG", **kw)
+    except (ValueError, OSError):
+        kw["subsampling"] = 2
+        out = io.BytesIO()
+        im.save(out, "JPEG", **kw)
+    new = out.getvalue()
+    chk = Image.open(io.BytesIO(new))
+    chk.load()
+    if chk.size != im.size:
+        return None, "verification failed"
+    return new, None
+
+
+def _compress_ratio(path, size):
+    """Estimate how small the file gets with fast compression (sampled)."""
+    try:
+        with open(path, "rb") as f:
+            if size > 262144:
+                f.seek(size // 2 - 131072)
+            b = f.read(262144)
+        if not b:
+            return 1.0
+        return len(zlib.compress(b, 1)) / len(b)
+    except OSError:
+        return 1.0
+
+
+def scan(root, archive_months=24, photo_preset="high", video_preset="high", video_codec="h264",
+         progress=None, cancel=None):
+    cancel = cancel or threading.Event()
+    progress = progress or (lambda d: None)
+    root = resolve_path(root)
+    if not os.path.isdir(root):
+        os.listdir(root)            # raises the real reason (access denied, not found, ...)
+        raise FileNotFoundError(root)
+    t0 = time.time()
+    files = walk(root, cancel, progress)
+    total_bytes = sum(s for _, s, _ in files)
+    res = {"root": root, "files": len(files), "bytes": total_bytes, "methods": {}, "started": t0}
+
+    # duplicates
+    groups = find_duplicates(files, cancel, progress)
+    dup_bytes = sum(g["size"] * len(g["remove"]) for g in groups)
+    dup_set = {p for g in groups for p in g["remove"]}
+    res["methods"]["duplicates"] = {"count": sum(len(g["remove"]) for g in groups), "groups": len(groups),
+                                    "estimate": dup_bytes, "items": groups,
+                                    "examples": [{"keep": g["keep"], "remove": g["remove"][:3], "size": g["size"]}
+                                                 for g in sorted(groups, key=lambda g: -g["size"] * len(g["remove"]))[:8]]}
+
+    live = [f for f in files if f[0] not in dup_set]
+
+    # photos: measure on a sample, extrapolate
+    photos = [f for f in live if os.path.splitext(f[0])[1].lower() in PHOTO_EXT and f[1] >= 150_000]
+    sample = random.Random(1).sample(photos, min(12, len(photos)))
+    ratios = []
+    for i, (p, s, m) in enumerate(sample):
+        if cancel.is_set():
+            raise Cancelled()
+        progress({"phase": "photos", "done": i, "total": len(sample)})
+        try:
+            with open(p, "rb") as f:
+                data = f.read()
+            new, _ = _encode_photo(data, photo_preset)
+            ratios.append(len(new) / len(data) if new and len(new) < 0.9 * len(data) else 1.0)
+        except Exception:
+            ratios.append(1.0)
+    pr = sum(ratios) / len(ratios) if ratios else 1.0
+    pbytes = sum(s for _, s, _ in photos)
+    res["methods"]["photos"] = {"count": len(photos), "bytes": pbytes, "estimate": int(pbytes * (1 - pr)),
+                                "items": [p for p, _, _ in photos], "sampled": len(sample)}
+
+    # videos: header probe each, estimate from bitrate
+    videos = [f for f in live if os.path.splitext(f[0])[1].lower() in VIDEO_EXT and f[1] >= 2_000_000]
+    vitems, vest, hdr, unreadable = [], 0, 0, 0
+    has_ff = bool(_ffmpeg())
+    for i, (p, s, m) in enumerate(videos):
+        if cancel.is_set():
+            raise Cancelled()
+        progress({"phase": "videos", "done": i, "total": len(videos)})
+        info = _probe(p) if has_ff else None
+        if not info or not info["duration"]:
+            unreadable += 1
+            continue
+        if info["hdr"] and video_codec == "h264":
+            hdr += 1
+            continue
+        cur = info["bitrate"] or s * 8 / info["duration"]
+        tgt = _target_bitrate(info["short"], video_preset, video_codec)
+        if tgt < cur * 0.85:
+            vitems.append(p)
+            vest += int((cur - tgt) * info["duration"] / 8 * 0.8)   # conservative
+    res["methods"]["videos"] = {"count": len(vitems), "bytes": sum(s for p, s, _ in videos if p in set(vitems)),
+                                "estimate": vest, "items": vitems, "hdr_skipped": hdr,
+                                "unreadable": unreadable, "ffmpeg": has_ff,
+                                "already_small": len(videos) - len(vitems) - hdr - unreadable}
+
+    # compress in place (NTFS): compressible, not-media files
+    comp = [f for f in live if os.path.splitext(f[0])[1].lower() not in COMPRESSED_EXT and f[1] >= 65536]
+    sample = random.Random(2).sample(comp, min(150, len(comp)))
+    if sample:
+        r = sum(_compress_ratio(p, s) * s for p, s, _ in sample) / max(1, sum(s for _, s, _ in sample))
+    else:
+        r = 1.0
+    cbytes = sum(s for _, s, _ in comp)
+    lznt_saving = max(0.0, (1 - r) * 0.75)       # NTFS's LZNT1 is weaker than zlib
+    res["methods"]["compress"] = {"count": len(comp), "bytes": cbytes, "estimate": int(cbytes * lznt_saving),
+                                  "items": [p for p, _, _ in comp], "available": IS_WINDOWS}
+
+    # archives: top-level folders untouched for archive_months
+    cutoff = time.time() - archive_months * 30.4 * 86400
+    per_folder = defaultdict(lambda: [0, 0.0, 0, 0.0])   # bytes, newest mtime, files, est saved
+    top = os.path.normpath(root)
+    for p, s, m in live:
+        rel = os.path.relpath(p, top)
+        parts = rel.split(os.sep)
+        if len(parts) < 2:
+            continue
+        pf = per_folder[os.path.join(top, parts[0])]
+        pf[0] += s
+        pf[1] = max(pf[1], m)
+        pf[2] += 1
+        ext = os.path.splitext(p)[1].lower()
+        if ext not in COMPRESSED_EXT:
+            pf[3] += s * (1 - r)
+    folders = [{"path": k, "bytes": v[0], "files": v[2], "estimate": int(v[3]), "newest": v[1]}
+               for k, v in per_folder.items() if v[1] < cutoff]
+    worth = [f for f in folders if f["estimate"] > 0.05 * f["bytes"]]
+    res["methods"]["archives"] = {"count": len(worth), "folders_old": len(folders),
+                                  "estimate": sum(f["estimate"] for f in worth), "items": worth,
+                                  "months": archive_months}
+    res["seconds"] = time.time() - t0
+    return res
+
+
+# --------------------------------------------------------------------- apply
+class Log:
+    def __init__(self, folder):
+        os.makedirs(folder, exist_ok=True)
+        self.path = os.path.join(folder, f"Condense log - {time.strftime('%Y-%m-%d %H.%M.%S')}.csv")
+        self.f = open(self.path, "w", newline="", encoding="utf-8")
+        self.w = csv.writer(self.f)
+        self.w.writerow(["time", "action", "path", "size_before", "size_after", "result"])
+
+    def row(self, action, path, before, after, result):
+        self.w.writerow([time.strftime("%Y-%m-%d %H:%M:%S"), action, path, before, after, result])
+        self.f.flush()
+
+    def close(self):
+        self.f.close()
+
+
+def apply(scan_res, methods, photo_preset="high", video_preset="high", video_codec="h264",
+          log_dir=None, progress=None, cancel=None):
+    cancel = cancel or threading.Event()
+    progress = progress or (lambda d: None)
+    log = Log(log_dir or tempfile.gettempdir())
+    out = {"log": log.path, "steps": {}, "saved": 0, "started": time.time()}
+    M = scan_res["methods"]
+    order = [m for m in ("duplicates", "photos", "videos", "compress", "archives") if m in methods]
+    removed = set()
+    try:
+        for step_i, m in enumerate(order):
+            fn = {"duplicates": _apply_dupes, "photos": _apply_photos, "videos": _apply_videos,
+                  "compress": _apply_compress, "archives": _apply_archives}[m]
+            st = {"done": 0, "saved": 0, "skipped": 0, "errors": [], "changed": 0}
+            out["steps"][m] = st
+
+            def prog(d, m=m, step_i=step_i):
+                progress(dict(d, step=m, step_index=step_i, steps=len(order), saved_total=out["saved"] + st["saved"]))
+            fn(M[m], st, log, prog, cancel, removed=removed, photo_preset=photo_preset,
+               video_preset=video_preset, video_codec=video_codec)
+            out["saved"] += st["saved"]
+    finally:
+        log.close()
+        out["finished"] = time.time()
+    return out
+
+
+def _err(st, path, e):
+    if len(st["errors"]) < 100:
+        st["errors"].append(f"{path}: {e}")
+
+
+def _apply_dupes(meth, st, log, prog, cancel, removed, **kw):
+    groups = meth["items"]
+    total = sum(len(g["remove"]) for g in groups)
+    for g in groups:
+        if cancel.is_set():
+            raise Cancelled()
+        keep = g["keep"]
+        try:
+            if not os.path.exists(keep) or _full_hash(keep, cancel) != g["hash"]:
+                st["skipped"] += len(g["remove"])
+                continue
+        except OSError as e:
+            _err(st, keep, e)
+            continue
+        for p in g["remove"]:
+            try:
+                if os.path.getsize(p) == g["size"] and _full_hash(p, cancel) == g["hash"]:
+                    os.remove(p)
+                    removed.add(p)
+                    st["saved"] += g["size"]
+                    st["changed"] += 1
+                    log.row("duplicate removed", p, g["size"], 0, f"identical to {keep}")
+                else:
+                    st["skipped"] += 1
+                    log.row("duplicate kept", p, g["size"], g["size"], "changed since the scan")
+            except OSError as e:
+                _err(st, p, e)
+            st["done"] += 1
+            prog({"done": st["done"], "total": total, "current": p})
+
+
+def _apply_photos(meth, st, log, prog, cancel, removed, photo_preset, **kw):
+    items = [p for p in meth["items"] if p not in removed]
+    for p in items:
+        if cancel.is_set():
+            raise Cancelled()
+        try:
+            s0 = os.stat(p)
+            with open(p, "rb") as f:
+                data = f.read()
+            new, why = _encode_photo(data, photo_preset)
+            if new is None or len(new) > 0.9 * len(data):
+                st["skipped"] += 1
+                log.row("photo kept", p, len(data), len(data), why or "already efficient")
+            else:
+                _replace(p, new, s0)
+                st["saved"] += len(data) - len(new)
+                st["changed"] += 1
+                log.row("photo shrunk", p, len(data), len(new), PHOTO_PRESETS[photo_preset]["label"])
+        except Exception as e:
+            _err(st, p, e)
+        st["done"] += 1
+        prog({"done": st["done"], "total": len(items), "current": p})
+
+
+def _apply_videos(meth, st, log, prog, cancel, removed, video_preset, video_codec, **kw):
+    ff = _ffmpeg()
+    items = [p for p in meth["items"] if p not in removed]
+    if not ff:
+        st["errors"].append("ffmpeg is not available")
+        return
+    work = os.path.join(tempfile.gettempdir(), "DriveRecover-condense")
+    os.makedirs(work, exist_ok=True)
+    crf = VIDEO_CRF[video_codec][video_preset]
+    for i, p in enumerate(items):
+        if cancel.is_set():
+            raise Cancelled()
+        ext = os.path.splitext(p)[1].lower()
+        tmp = os.path.join(work, f"v{i}{ext}")
+        try:
+            s0 = os.stat(p)
+            info = _probe(p)
+            if not info:
+                raise OSError("couldn't read the video")
+            if shutil.disk_usage(work).free < s0.st_size * 1.2:
+                raise OSError("not enough free space on this computer for the temporary copy")
+            vcodec = (["-c:v", "libx264", "-preset", "medium", "-crf", str(crf), "-pix_fmt", "yuv420p"]
+                      if video_codec == "h264" else
+                      ["-c:v", "libx265", "-preset", "medium", "-crf", str(crf), "-pix_fmt", "yuv420p", "-tag:v", "hvc1"])
+            acodec = ["-c:a", "copy"] if info["acodec"] in ("aac", "mp3") else ["-c:a", "aac", "-b:a", "192k"]
+            fmt = {".mov": "mov", ".mp4": "mp4", ".m4v": "mp4", ".mkv": "matroska"}[ext]
+            cmd = [ff, "-hide_banner", "-nostdin", "-y", "-i", p, "-map", "0:v:0", "-map", "0:a?",
+                   "-map_metadata", "0"] + vcodec + acodec
+            if fmt in ("mov", "mp4"):
+                cmd += ["-movflags", "+faststart+use_metadata_tags"]
+            cmd += ["-progress", "pipe:1", "-nostats", "-f", fmt, tmp]
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                                    creationflags=NO_WINDOW)
+            for line in proc.stdout:
+                if cancel.is_set():
+                    proc.kill()
+                    raise Cancelled()
+                if line.startswith("out_time_us=") or line.startswith("out_time_ms="):
+                    try:
+                        t = int(line.split("=")[1]) / 1e6
+                        prog({"done": st["done"], "total": len(items), "current": p,
+                              "file_pct": min(100, t / info["duration"] * 100) if info["duration"] else 0})
+                    except ValueError:
+                        pass
+            if proc.wait() != 0:
+                raise OSError("ffmpeg couldn't encode this video")
+            new_size = os.path.getsize(tmp)
+            chk = _probe(tmp)
+            if not chk or abs(chk["duration"] - info["duration"]) > max(1.0, 0.01 * info["duration"]):
+                raise OSError("the new video's length doesn't match - original kept")
+            if new_size > 0.9 * s0.st_size:
+                st["skipped"] += 1
+                log.row("video kept", p, s0.st_size, s0.st_size, "already efficient")
+            else:
+                _replace(p, tmp, s0)
+                st["saved"] += s0.st_size - new_size
+                st["changed"] += 1
+                log.row("video shrunk", p, s0.st_size, new_size, f"{video_codec} crf {crf}")
+        except Cancelled:
+            raise
+        except Exception as e:
+            _err(st, p, e)
+        finally:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+        st["done"] += 1
+        prog({"done": st["done"], "total": len(items), "current": p, "file_pct": 100})
+
+
+def _compressed_size(path):
+    import ctypes
+    from ctypes import wintypes as wt
+    hi = wt.DWORD()
+    lo = ctypes.windll.kernel32.GetCompressedFileSizeW(path, ctypes.byref(hi))
+    return (hi.value << 32) + lo
+
+
+def _ntfs_compress(path, on=True):
+    import ctypes
+    from ctypes import wintypes as wt
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateFileW.restype = wt.HANDLE
+    k.CreateFileW.argtypes = [wt.LPCWSTR, wt.DWORD, wt.DWORD, ctypes.c_void_p, wt.DWORD, wt.DWORD, wt.HANDLE]
+    k.DeviceIoControl.argtypes = [wt.HANDLE, wt.DWORD, ctypes.c_void_p, wt.DWORD, ctypes.c_void_p,
+                                  wt.DWORD, ctypes.POINTER(wt.DWORD), ctypes.c_void_p]
+    h = k.CreateFileW(path, 0xC0000000, 1, None, 3, 0, None)
+    if h in (None, wt.HANDLE(-1).value):
+        raise OSError(f"couldn't open ({ctypes.get_last_error()})")
+    try:
+        fmt = ctypes.c_ushort(1 if on else 0)
+        ret = wt.DWORD()
+        if not k.DeviceIoControl(h, 0x9C040, ctypes.byref(fmt), 2, None, 0, ctypes.byref(ret), None):
+            err = ctypes.get_last_error()
+            raise OSError(err, "compression not supported here" if err in (1, 50, 87) else f"error {err}")
+    finally:
+        k.CloseHandle(h)
+
+
+def _apply_compress(meth, st, log, prog, cancel, removed, **kw):
+    if not IS_WINDOWS:
+        st["errors"].append("In-place compression needs Windows and an NTFS share")
+        return
+    items = [p for p in meth["items"] if p not in removed]
+    unsupported = 0
+    for p in items:
+        if cancel.is_set():
+            raise Cancelled()
+        try:
+            s0 = os.stat(p)
+            before = _compressed_size(p)
+            _ntfs_compress(p, True)
+            after = _compressed_size(p)
+            set_times(p, s0)
+            if after > before * 0.95:
+                _ntfs_compress(p, False)   # not worth it for this file
+                set_times(p, s0)
+                st["skipped"] += 1
+            else:
+                st["saved"] += before - after
+                st["changed"] += 1
+                log.row("compressed in place", p, before, after, "NTFS compression")
+        except OSError as e:
+            if getattr(e, "errno", None) in (1, 50, 87):
+                unsupported += 1
+                if unsupported >= 3 and st["changed"] == 0:
+                    st["errors"].append("The server's file system doesn't support compression "
+                                        "(only NTFS shares do). Nothing was changed.")
+                    return
+            _err(st, p, e)
+        st["done"] += 1
+        prog({"done": st["done"], "total": len(items), "current": p})
+
+
+COMPRESS_TYPES = None
+
+
+def _apply_archives(meth, st, log, prog, cancel, removed, **kw):
+    folders = meth["items"]
+    for fo in folders:
+        if cancel.is_set():
+            raise Cancelled()
+        src = fo["path"]
+        zpath = src.rstrip("\\/") + ".zip"
+        if os.path.exists(zpath):
+            st["skipped"] += 1
+            log.row("folder kept", src, fo["bytes"], fo["bytes"], f"{os.path.basename(zpath)} already exists")
+            continue
+        tmp = zpath + TMP_SUFFIX
+        try:
+            entries = []
+            with zipfile.ZipFile(tmp, "w", allowZip64=True) as z:
+                for dp, dn, fn in os.walk(src):
+                    for n in fn:
+                        fp = os.path.join(dp, n)
+                        if fp in removed:
+                            continue
+                        arc = os.path.relpath(fp, os.path.dirname(src))
+                        ctype = zipfile.ZIP_STORED if os.path.splitext(n)[1].lower() in COMPRESSED_EXT else zipfile.ZIP_DEFLATED
+                        z.write(fp, arc, compress_type=ctype, compresslevel=6 if ctype == zipfile.ZIP_DEFLATED else None)
+                        entries.append((arc, os.path.getsize(fp)))
+                        if cancel.is_set():
+                            raise Cancelled()
+            # verify: every entry present, sizes match, CRCs check out
+            with zipfile.ZipFile(tmp) as z:
+                info = {i.filename: i.file_size for i in z.infolist()}
+                bad = z.testzip()
+            if bad or any(info.get(a.replace(os.sep, "/")) != s for a, s in entries):
+                raise OSError(f"archive verification failed ({bad or 'size mismatch'})")
+            zsize = os.path.getsize(tmp)
+            if zsize > 0.95 * fo["bytes"]:
+                os.remove(tmp)
+                st["skipped"] += 1
+                log.row("folder kept", src, fo["bytes"], fo["bytes"], "archive wouldn't save space")
+            else:
+                os.replace(tmp, zpath)
+                shutil.rmtree(src)
+                st["saved"] += fo["bytes"] - zsize
+                st["changed"] += 1
+                log.row("folder archived", src, fo["bytes"], zsize, zpath)
+        except Cancelled:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
+        except Exception as e:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            _err(st, src, e)
+        st["done"] += 1
+        prog({"done": st["done"], "total": len(folders), "current": src})
