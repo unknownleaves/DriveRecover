@@ -279,7 +279,11 @@ def _main(argv=None):
                             from . import condense
                             ff = condense._ffmpeg()
                             from PIL import Image  # noqa: F401
-                            log(f"SELFTEST ffmpeg {'OK ' + ff if ff and os.path.exists(ff) else 'MISSING'}; Pillow OK")
+                            log(f"SELFTEST ffmpeg {'OK ' + ff if ff and os.path.exists(ff) else 'MISSING'}; Pillow OK; "
+                                f"native_arm64={condense.native_arm64()}")
+                            for c in ("h264", "h265"):
+                                lab, fps, _ = condense.benchmark(c, "auto")
+                                log(f"SELFTEST encode {c}: {lab}, {fps} fps at 1080p")
                         except Exception as e:
                             log(f"SELFTEST condense components MISSING: {e!r}")
                         if selftest == "hold":

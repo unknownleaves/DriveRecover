@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.8.0
+- **Condense - videos are much faster:** uses your graphics hardware's video encoder (NVIDIA, Intel Quick Sync, AMD or the Windows hardware encoder) when available, and a native encoder on ARM PCs (Snapdragon) instead of an emulated one. Choose **Best compression** for the slower processor encoder.
+- Each video now shows its own progress, speed and time left, with a **Skip this video** button.
+- If a video stops making progress for 5 minutes (for example the network share stops answering), it's stopped, the original is kept, and Condense moves on.
+- Tested on Windows on ARM as well as Intel/AMD before every release.
+
 ## 1.7.2
 - Drives are listed even before you click **Allow access** (uses a part of Windows that doesn't need administrator rights).
 - **Condense** shows your mapped network drives and network locations as one-click buttons - visible even when Windows hides them from an app running as administrator - plus folders you've used before.

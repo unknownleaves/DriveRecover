@@ -18,7 +18,7 @@ import time as _time
 
 from . import condense, core, disks, drivecheck, evidence, freespace, report, updater as _updater
 
-VERSION = "1.7.2"
+VERSION = "1.8.0"
 
 
 def _ui_dir():
@@ -378,7 +378,7 @@ def do_condense_scan(app, body):
     ms = int(body.get("max_short") or 0) or None
     opts = dict(archive_months=int(body.get("months", 24)), photo_preset=body.get("photo_preset", "high"),
                 video_preset=body.get("video_preset", "high"), video_codec=body.get("video_codec", "h264"),
-                max_short=ms)
+                max_short=ms, engine=body.get("engine") if body.get("engine") in ("auto", "software") else "auto")
 
     try:
         rr = [x for x in app.updater.settings.get("recent_roots", []) if x.lower() != root.lower()]
@@ -413,7 +413,7 @@ def do_condense_apply(app, body):
 
     def run(job, p, f):
         res = condense.apply(r, methods, pp, vp, vc, log_dir=log_dir, progress=p, cancel=job.cancel,
-                             max_short=o.get("max_short"))
+                             max_short=o.get("max_short"), engine=o.get("engine", "auto"))
         app.condense_scan = None
         return res
     return app.start("condense", {"source": "condense", "root": r["root"], "methods": methods}, run)
@@ -581,6 +581,9 @@ def make_handler(app, port_ref):
                     return self._send(200, do_condense_scan(app, body).snapshot())
                 if path == "/api/condense/apply":
                     return self._send(200, do_condense_apply(app, body).snapshot())
+                if path == "/api/condense/skip":
+                    condense.SKIP.set()
+                    return self._send(200, {"ok": True})
                 if path == "/api/condense/connect":
                     condense.connect_share(condense.resolve_path(body["root"]), body.get("user", ""), body.get("password", ""))
                     return self._send(200, {"ok": True})

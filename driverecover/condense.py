@@ -40,6 +40,12 @@ COMPRESSED_EXT = MEDIA_EXT | {
 SKIP_DIRS = {"$recycle.bin", "system volume information", "#recycle", "@eadir", "#snapshot", ".snapshot",
              "~snapshot", "@recycle", ".recycle", "recycler"}
 TMP_SUFFIX = ".drtmp"
+STALL_SECONDS = int(os.environ.get("DRIVERECOVER_STALL_SECONDS", "300"))
+SKIP = threading.Event()   # set by the UI's "Skip this video"
+
+
+class _Skip(Exception):
+    pass
 
 PHOTO_PRESETS = {
     "high": {"quality": 90, "max_side": None, "label": "High quality (looks identical)"},
@@ -119,12 +125,98 @@ def _tie_to_app(proc):
         pass
 
 
-def _ffmpeg():
+def native_arm64():
+    """True on ARM64 Windows - also when this (x64) app runs under emulation there."""
+    if not IS_WINDOWS:
+        return False
     try:
-        import imageio_ffmpeg
-        return imageio_ffmpeg.get_ffmpeg_exe()
+        import ctypes
+        from ctypes import wintypes as wt
+        k = ctypes.WinDLL("kernel32")
+        pm, nm = wt.USHORT(), wt.USHORT()
+        if k.IsWow64Process2(k.GetCurrentProcess(), ctypes.byref(pm), ctypes.byref(nm)):
+            return nm.value == 0xAA64
     except Exception:
-        return shutil.which("ffmpeg")
+        pass
+    return False
+
+
+def _bundled(name):
+    import sys
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    p = os.path.join(base, name, "ffmpeg.exe")
+    return p if os.path.exists(p) else None
+
+
+_ff_cache = []
+
+
+def _ffmpeg():
+    if _ff_cache:
+        return _ff_cache[0]
+    ff = None
+    if os.environ.get("DRIVERECOVER_FFMPEG"):
+        ff = os.environ["DRIVERECOVER_FFMPEG"]
+    elif native_arm64():
+        ff = _bundled("ffmpeg-arm64")          # native ARM encoder: several times faster than emulated x64
+    if not ff:
+        try:
+            import imageio_ffmpeg
+            ff = imageio_ffmpeg.get_ffmpeg_exe()
+        except Exception:
+            ff = shutil.which("ffmpeg")
+    _ff_cache.append(ff)
+    return ff
+
+
+HW_ENCODERS = {"h264": ["h264_nvenc", "h264_qsv", "h264_amf", "h264_mf"],
+               "h265": ["hevc_nvenc", "hevc_qsv", "hevc_amf", "hevc_mf"]}
+HW_NAMES = {"nvenc": "NVIDIA", "qsv": "Intel Quick Sync", "amf": "AMD", "mf": "Windows hardware encoder"}
+HW_FACTOR = {"high": 0.62, "balanced": 0.47, "small": 0.34}   # target bitrate vs source
+_hw_cache = {}
+
+
+def _hw_args(enc):
+    extra = {"nvenc": ["-preset", "p5", "-rc", "vbr"], "qsv": ["-preset", "medium"],
+             "amf": ["-quality", "quality", "-rc", "vbr_peak"], "mf": ["-hw_encoding", "1", "-rate_control", "u_vbr"]}
+    return extra[enc.split("_", 1)[1]]
+
+
+def hardware_encoder(codec):
+    """First graphics-hardware encoder that actually works on this PC (tested once, cached)."""
+    if codec in _hw_cache:
+        return _hw_cache[codec]
+    found = None
+    ff = _ffmpeg()
+    if ff and os.environ.get("DRIVERECOVER_NO_HW") != "1":
+        for enc in HW_ENCODERS[codec]:
+            try:
+                r = subprocess.run([ff, "-hide_banner", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i",
+                                    "testsrc2=size=640x360:rate=30:duration=0.5", "-pix_fmt", "nv12", "-c:v", enc]
+                                   + _hw_args(enc) + ["-b:v", "1M", "-f", "null", "-"],
+                                   capture_output=True, creationflags=NO_WINDOW, timeout=60)
+                if r.returncode == 0:
+                    found = enc
+                    break
+            except Exception:
+                continue
+    _hw_cache[codec] = found
+    return found
+
+
+def engine_label(codec, engine):
+    if engine == "hardware":
+        enc = hardware_encoder(codec)
+        if enc:
+            return "Fast - " + HW_NAMES[enc.split("_", 1)[1]]
+    return "Software (processor)" + (" - native ARM" if native_arm64() and _bundled("ffmpeg-arm64") and
+                                     _ffmpeg() == _bundled("ffmpeg-arm64") else "")
+
+
+def resolve_engine(codec, engine):
+    if engine in ("auto", "hardware"):
+        return "hardware" if hardware_encoder(codec) else "software"
+    return "software"
 
 
 def set_times(path, st):
@@ -296,16 +388,25 @@ def _probe(path):
             "acodec": a.group(1) if a else None}
 
 
-def _venc(info, codec, preset, max_short):
+def _venc(info, codec, preset, max_short, engine="software"):
     """ffmpeg video options for a setting, or None if this video can't use it (HDR -> H.264)."""
     if info["hdr"] and codec == "h264":
         return None
-    crf = str(VIDEO_CRF[codec][preset])
     opts = []
+    scale = 1.0
     if max_short and info["short"] and info["short"] > max_short:
         # limit the short side (works for landscape and portrait phone videos)
         opts += ["-vf", (f"scale=-2:{max_short}" if info["width"] >= info["height"] else f"scale={max_short}:-2")
                  + ":flags=lanczos"]
+        scale = (max_short / info["short"]) ** 2
+    hw = hardware_encoder(codec) if engine == "hardware" and not info["hdr"] else None
+    if hw:
+        # hardware encoders: target a bitrate below the source's (measured by the test clip anyway)
+        t = max(300_000, int(info["vbitrate"] * HW_FACTOR[preset] * scale * (0.8 if codec == "h265" and info["vcodec"] == "h264" else 1.0)))
+        opts += ["-c:v", hw] + _hw_args(hw) + ["-b:v", str(t), "-maxrate", str(int(t * 1.5)),
+                                               "-bufsize", str(int(t * 2)), "-pix_fmt", "nv12"]
+        return opts + (["-tag:v", "hvc1"] if codec == "h265" else [])
+    crf = str(VIDEO_CRF[codec][preset])
     if codec == "h264":
         return opts + ["-c:v", "libx264", "-preset", "medium", "-crf", crf, "-pix_fmt", "yuv420p"]
     opts += ["-c:v", "libx265", "-preset", "medium", "-crf", crf, "-tag:v", "hvc1", "-x265-params", "log-level=error"]
@@ -316,10 +417,10 @@ def _venc(info, codec, preset, max_short):
     return opts + ["-pix_fmt", "yuv420p"]
 
 
-def _sample_ratio(path, info, codec, preset, max_short, secs=3.0, cancel=None):
+def _sample_ratio(path, info, codec, preset, max_short, secs=3.0, cancel=None, engine="software"):
     """Encode a short clip from the middle of the video; return new/old video bitrate ratio."""
     ff = _ffmpeg()
-    v = _venc(info, codec, preset, max_short)
+    v = _venc(info, codec, preset, max_short, engine)
     if not ff or v is None or not info["vbitrate"]:
         return None
     secs = min(secs, max(1.0, info["duration"] - 0.5))
@@ -398,7 +499,7 @@ def _compress_ratio(path, size):
 
 
 def scan(root, archive_months=24, photo_preset="high", video_preset="high", video_codec="h264",
-         progress=None, cancel=None, max_short=None):
+         progress=None, cancel=None, max_short=None, engine="auto"):
     cancel = cancel or threading.Event()
     progress = progress or (lambda d: None)
     root = resolve_path(root)
@@ -474,7 +575,7 @@ def scan(root, archive_months=24, photo_preset="high", video_preset="high", vide
                     raise Cancelled()
                 progress({"phase": "video-test", "done": k, "total": n_tests})
                 k += 1
-                rr = _sample_ratio(p, infos[p], c, q, max_short, cancel=cancel)
+                rr = _sample_ratio(p, infos[p], c, q, max_short, cancel=cancel, engine=resolve_engine(c, engine))
                 if rr is not None:
                     vals.append(rr)
             ratios[(g, c, q)] = sum(vals) / len(vals) if vals else None
@@ -500,7 +601,10 @@ def scan(root, archive_months=24, photo_preset="high", video_preset="high", vide
                                 "items": list(infos.keys()), "hdr": sum(1 for i in infos.values() if i["hdr"]),
                                 "unreadable": unreadable, "ffmpeg": has_ff, "codecs": dict(codecs),
                                 "other_formats": other_vids, "max_short": max_short,
-                                "four_k": sum(1 for i in infos.values() if i["short"] >= 2000)}
+                                "four_k": sum(1 for i in infos.values() if i["short"] >= 2000),
+                                "engine": engine, "engines": {c: engine_label(c, resolve_engine(c, engine)) for c in ("h264", "h265")},
+                                "hardware": {c: bool(hardware_encoder(c)) for c in ("h264", "h265")},
+                                "speed_note": _speed_note(infos)}
 
     # compress in place (NTFS): compressible, not-media files
     comp = [f for f in live if os.path.splitext(f[0])[1].lower() not in COMPRESSED_EXT and f[1] >= 65536]
@@ -558,7 +662,7 @@ class Log:
 
 
 def apply(scan_res, methods, photo_preset="high", video_preset="high", video_codec="h264",
-          log_dir=None, progress=None, cancel=None, max_short=None):
+          log_dir=None, progress=None, cancel=None, max_short=None, engine="auto"):
     cancel = cancel or threading.Event()
     progress = progress or (lambda d: None)
     log = Log(log_dir or tempfile.gettempdir())
@@ -576,7 +680,7 @@ def apply(scan_res, methods, photo_preset="high", video_preset="high", video_cod
             def prog(d, m=m, step_i=step_i):
                 progress(dict(d, step=m, step_index=step_i, steps=len(order), saved_total=out["saved"] + st["saved"]))
             fn(M[m], st, log, prog, cancel, removed=removed, photo_preset=photo_preset,
-               video_preset=video_preset, video_codec=video_codec, max_short=max_short)
+               video_preset=video_preset, video_codec=video_codec, max_short=max_short, engine=engine)
             out["saved"] += st["saved"]
     finally:
         log.close()
@@ -644,7 +748,8 @@ def _apply_photos(meth, st, log, prog, cancel, removed, photo_preset, **kw):
         prog({"done": st["done"], "total": len(items), "current": p})
 
 
-def _apply_videos(meth, st, log, prog, cancel, removed, video_preset, video_codec, max_short=None, **kw):
+def _apply_videos(meth, st, log, prog, cancel, removed, video_preset, video_codec, max_short=None,
+                  engine="auto", **kw):
     ff = _ffmpeg()
     items = [p for p in meth["items"] if p not in removed]
     if not ff:
@@ -652,6 +757,9 @@ def _apply_videos(meth, st, log, prog, cancel, removed, video_preset, video_code
         return
     work = os.path.join(tempfile.gettempdir(), "DriveRecover-condense")
     os.makedirs(work, exist_ok=True)
+    SKIP.clear()
+    engine = resolve_engine(video_codec, engine)
+    eng_label = engine_label(video_codec, engine)
     for i, p in enumerate(items):
         if cancel.is_set():
             raise Cancelled()
@@ -664,14 +772,14 @@ def _apply_videos(meth, st, log, prog, cancel, removed, video_preset, video_code
                 raise OSError("couldn't read the video")
             if shutil.disk_usage(work).free < s0.st_size * 1.2:
                 raise OSError("not enough free space on this computer for the temporary copy")
-            vcodec = _venc(info, video_codec, video_preset, max_short)
+            vcodec = _venc(info, video_codec, video_preset, max_short, engine)
             if vcodec is None:
                 st["skipped"] += 1
                 log.row("video kept", p, s0.st_size, s0.st_size, "HDR video - choose H.265 to shrink it and keep HDR")
                 st["done"] += 1
                 continue
             prog({"done": st["done"], "total": len(items), "current": p, "file_pct": 0, "testing": True})
-            rr = _sample_ratio(p, info, video_codec, video_preset, max_short, cancel=cancel)
+            rr = _sample_ratio(p, info, video_codec, video_preset, max_short, cancel=cancel, engine=engine)
             if rr is not None and rr > 0.88:
                 st["skipped"] += 1
                 log.row("video kept", p, s0.st_size, s0.st_size, f"already efficient at these settings (test clip {rr:.0%})")
@@ -688,18 +796,59 @@ def _apply_videos(meth, st, log, prog, cancel, removed, video_preset, video_code
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                                     creationflags=NO_WINDOW)
             _tie_to_app(proc)
-            for line in proc.stdout:
-                if cancel.is_set():
-                    proc.kill()
-                    raise Cancelled()
-                if line.startswith("out_time_us=") or line.startswith("out_time_ms="):
-                    try:
-                        t = int(line.split("=")[1]) / 1e6
-                        prog({"done": st["done"], "total": len(items), "current": p,
-                              "file_pct": min(100, t / info["duration"] * 100) if info["duration"] else 0})
-                    except ValueError:
-                        pass
-            if proc.wait() != 0:
+            # watchdog: stop the encoder if it makes no progress (e.g. the network share stopped answering)
+            state = {"last": time.time(), "t": -1.0, "stalled": False, "skipped": False}
+            stop_watch = threading.Event()
+
+            def watch():
+                while not stop_watch.wait(5):
+                    if SKIP.is_set():
+                        state["skipped"] = True
+                        proc.kill()
+                        return
+                    if time.time() - state["last"] > STALL_SECONDS:
+                        state["stalled"] = True
+                        proc.kill()
+                        return
+            threading.Thread(target=watch, daemon=True).start()
+            speed = 0.0
+            t0 = time.time()
+            try:
+                for line in proc.stdout:
+                    if cancel.is_set():
+                        proc.kill()
+                        raise Cancelled()
+                    k, _, val = line.strip().partition("=")
+                    if k == "speed":
+                        try:
+                            speed = float(val.rstrip("x"))
+                        except ValueError:
+                            pass
+                    elif k in ("out_time_us", "out_time_ms"):
+                        try:
+                            t = int(val) / 1e6
+                        except ValueError:
+                            continue
+                        if t > state["t"]:
+                            state["t"], state["last"] = t, time.time()
+                        dur = info["duration"] or 1
+                        rate = speed or (t / max(0.1, time.time() - t0))
+                        prog({"done": st["done"], "total": len(items), "current": p, "file_size": s0.st_size,
+                              "file_pct": min(100, t / dur * 100), "speed": round(rate, 2),
+                              "file_eta": (dur - t) / rate if rate > 0 else None,
+                              "engine": eng_label, "res": f"{info['width']}x{info['height']}"})
+            finally:
+                stop_watch.set()
+            rc = proc.wait()
+            if state["skipped"]:
+                SKIP.clear()
+                st["skipped"] += 1
+                log.row("video kept", p, s0.st_size, s0.st_size, "skipped by you")
+                raise _Skip()
+            if state["stalled"]:
+                raise OSError(f"the encoder made no progress for {STALL_SECONDS // 60} minutes "
+                              "(network share not responding?) - original kept")
+            if rc != 0:
                 raise OSError("ffmpeg couldn't encode this video")
             new_size = os.path.getsize(tmp)
             chk = _probe(tmp)
@@ -713,9 +862,11 @@ def _apply_videos(meth, st, log, prog, cancel, removed, video_preset, video_code
                 st["saved"] += s0.st_size - new_size
                 st["changed"] += 1
                 log.row("video shrunk", p, s0.st_size, new_size,
-                        f"{video_codec} {video_preset}" + (f" max {max_short}p" if max_short else ""))
+                        f"{video_codec} {video_preset} ({eng_label})" + (f" max {max_short}p" if max_short else ""))
         except Cancelled:
             raise
+        except _Skip:
+            pass
         except Exception as e:
             _err(st, p, e)
         finally:
@@ -725,6 +876,25 @@ def _apply_videos(meth, st, log, prog, cancel, removed, video_preset, video_code
                 pass
         st["done"] += 1
         prog({"done": st["done"], "total": len(items), "current": p, "file_pct": 100})
+
+
+def _speed_note(infos):
+    total = sum(i["duration"] for i in infos.values())
+    return {"total_seconds": total, "native_arm": native_arm64()}
+
+
+def benchmark(codec="h264", engine="auto", seconds=2):
+    """Encode a short 1080p test clip; returns (engine label, frames per second)."""
+    ff = _ffmpeg()
+    eng = resolve_engine(codec, engine)
+    info = {"hdr": False, "short": 1080, "width": 1920, "height": 1080, "vbitrate": 8_000_000, "vcodec": "h264"}
+    v = _venc(info, codec, "balanced", None, eng)
+    t = time.time()
+    r = subprocess.run([ff, "-hide_banner", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i",
+                        f"testsrc2=size=1920x1080:rate=30:duration={seconds}"] + v + ["-f", "null", "-"],
+                       capture_output=True, creationflags=NO_WINDOW, timeout=600)
+    fps = seconds * 30 / (time.time() - t) if r.returncode == 0 else 0
+    return engine_label(codec, eng), round(fps, 1), ff
 
 
 def _compressed_size(path):

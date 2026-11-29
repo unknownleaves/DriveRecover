@@ -28,6 +28,14 @@ jobs:
       - name: Check the window component loads
         run: python -c "import webview, clr; from webview.platforms import winforms; print('window component OK')"
 
+      - name: Get a native ARM64 video encoder (used on ARM PCs)
+        run: |
+          Invoke-WebRequest -UseBasicParsing "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-winarm64-gpl.zip" -OutFile ffarm.zip
+          Expand-Archive ffarm.zip ffarm -Force
+          New-Item -ItemType Directory -Force packaging\ffmpeg-arm64 | Out-Null
+          Copy-Item (Get-ChildItem ffarm -Recurse -Filter ffmpeg.exe | Select-Object -First 1).FullName packaging\ffmpeg-arm64\ffmpeg.exe
+          Get-Item packaging\ffmpeg-arm64\ffmpeg.exe | Select-Object Name, Length
+
       - name: Build the app
         run: >
           python -m PyInstaller --noconfirm --clean --onedir --windowed
@@ -35,6 +43,7 @@ jobs:
           --add-data "driverecover\ui;driverecover\ui"
           --collect-all webview --collect-all clr_loader --collect-all pythonnet --hidden-import clr
           --collect-all imageio_ffmpeg --hidden-import PIL
+          --add-binary "packaging\ffmpeg-arm64\ffmpeg.exe;ffmpeg-arm64"
           --log-level WARN DriveRecover.py
 
       - name: "Test 1: the app window opens (demo mode)"
@@ -200,11 +209,56 @@ jobs:
           name: DriveRecover-Setup
           path: dist/DriveRecover-Setup.exe
 
-      - name: Publish release (only after all tests passed)
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+  arm64:
+    name: Test on Windows on ARM
+    needs: build
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: DriveRecover-Setup
+
+      - name: Install
+        run: |
+          Start-Process .\DriveRecover-Setup.exe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
+          if (-not (Test-Path "$env:LOCALAPPDATA\Programs\DriveRecover\app\DriveRecover.exe")) { throw "not installed" }
+
+      - name: "Test: window opens and the native ARM encoder is used"
+        run: |
+          "Processor: $env:PROCESSOR_ARCHITECTURE / $((Get-CimInstance Win32_Processor).Name)"
+          $log = "$env:TEMP\DriveRecover.log"; Remove-Item $log -ErrorAction SilentlyContinue
+          $env:DRIVERECOVER_SELFTEST = "1"
+          $p = Start-Process "$env:LOCALAPPDATA\Programs\DriveRecover\app\DriveRecover.exe" -ArgumentList "--demo" -PassThru
+          if (-not $p.WaitForExit(400000)) { $p.Kill(); Get-Content $log -ErrorAction SilentlyContinue; throw "self-test timed out" }
+          Get-Content $log
+          $t = Get-Content $log -Raw
+          if ($t -notmatch "SELFTEST OK window loaded") { throw "window did not open on ARM" }
+          if ($t -notmatch "native_arm64=True") { throw "ARM not detected" }
+          if ($t -notmatch "ffmpeg OK [^\r\n]*ffmpeg-arm64") { throw "the native ARM encoder was not used" }
+          if ($t -notmatch "SELFTEST encode h264: [^\r\n]*, [1-9][0-9.]* fps") { throw "encoding failed on ARM" }
+          "ARM TEST PASSED"
+
+  release:
+    name: Publish release (only after the x64 and ARM tests passed)
+    needs: [build, arm64]
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: DriveRecover-Setup
+          path: dist
+      - name: Publish
+        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $env:DR_VERSION = (Select-String -Path driverecover/server.py -Pattern 'VERSION = "(.+)"').Matches[0].Groups[1].Value
           $tag = "v$env:DR_VERSION"
           gh release view $tag 2>$null
           if ($LASTEXITCODE -ne 0) {
@@ -212,7 +266,7 @@ jobs:
             $body = if ($sec) { ($sec -split "`n", 2)[1].Trim() } else { "" }
             $body += "`n`n---`nDownload **DriveRecover-Setup.exe** and double-click it (Windows 10/11, 64-bit). Already installed? DriveRecover offers this update itself."
             Set-Content -Path notes.md -Value $body -Encoding UTF8
-            gh release create $tag dist\DriveRecover-Setup.exe --title "DriveRecover $env:DR_VERSION" --notes-file notes.md --latest
+            gh release create $tag dist/DriveRecover-Setup.exe --title "DriveRecover $env:DR_VERSION" --notes-file notes.md --latest
           } else {
-            gh release upload $tag dist\DriveRecover-Setup.exe --clobber
+            gh release upload $tag dist/DriveRecover-Setup.exe --clobber
           }
