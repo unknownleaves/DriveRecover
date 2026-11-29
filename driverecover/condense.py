@@ -126,16 +126,26 @@ def _tie_to_app(proc):
 
 
 def native_arm64():
-    """True on ARM64 Windows - also when this (x64) app runs under emulation there."""
+    """True on ARM64 Windows - also when this (x64) app runs under emulation there, where
+    IsWow64Process2 and the process environment report AMD64."""
     if not IS_WINDOWS:
         return False
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment") as k:
+            if str(winreg.QueryValueEx(k, "PROCESSOR_ARCHITECTURE")[0]).upper() == "ARM64":
+                return True
+    except OSError:
+        pass
     try:
         import ctypes
         from ctypes import wintypes as wt
         k = ctypes.WinDLL("kernel32")
-        pm, nm = wt.USHORT(), wt.USHORT()
-        if k.IsWow64Process2(k.GetCurrentProcess(), ctypes.byref(pm), ctypes.byref(nm)):
-            return nm.value == 0xAA64
+        attrs = ctypes.c_int(0)
+        # GetMachineTypeAttributes(IMAGE_FILE_MACHINE_ARM64): UserEnabled bit set only where ARM64 code runs
+        if hasattr(k, "GetMachineTypeAttributes") and k.GetMachineTypeAttributes(wt.USHORT(0xAA64), ctypes.byref(attrs)) == 0:
+            return bool(attrs.value & 1)
     except Exception:
         pass
     return False
