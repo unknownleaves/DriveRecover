@@ -18,7 +18,7 @@ import time as _time
 
 from . import condense, core, disks, drivecheck, evidence, freespace, report, updater as _updater
 
-VERSION = "1.8.0"
+VERSION = "1.8.1"
 
 
 def _ui_dir():
@@ -378,7 +378,8 @@ def do_condense_scan(app, body):
     ms = int(body.get("max_short") or 0) or None
     opts = dict(archive_months=int(body.get("months", 24)), photo_preset=body.get("photo_preset", "high"),
                 video_preset=body.get("video_preset", "high"), video_codec=body.get("video_codec", "h264"),
-                max_short=ms, engine=body.get("engine") if body.get("engine") in ("auto", "software") else "auto")
+                max_short=ms, engine=body.get("engine") if body.get("engine") in ("auto", "software") else "auto",
+                min_video_bytes=int(max(0.0, float(body.get("min_video_gb", 1.5))) * 1024 ** 3))
 
     try:
         rr = [x for x in app.updater.settings.get("recent_roots", []) if x.lower() != root.lower()]

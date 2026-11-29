@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.8.1
+- **Condense:** only videos larger than **1.5 GB** are shrunk by default. Smaller videos are left as they are. Change the limit with **Only videos larger than** (it's remembered).
+
 ## 1.8.0
 - **Condense - videos are much faster:** uses your graphics hardware's video encoder (NVIDIA, Intel Quick Sync, AMD or the Windows hardware encoder) when available, and a native encoder on ARM PCs (Snapdragon) instead of an emulated one. Choose **Best compression** for the slower processor encoder.
 - Each video now shows its own progress, speed and time left, with a **Skip this video** button.

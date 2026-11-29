@@ -509,7 +509,7 @@ def _compress_ratio(path, size):
 
 
 def scan(root, archive_months=24, photo_preset="high", video_preset="high", video_codec="h264",
-         progress=None, cancel=None, max_short=None, engine="auto"):
+         progress=None, cancel=None, max_short=None, engine="auto", min_video_bytes=int(1.5 * 1024 ** 3)):
     cancel = cancel or threading.Event()
     progress = progress or (lambda d: None)
     root = resolve_path(root)
@@ -553,7 +553,9 @@ def scan(root, archive_months=24, photo_preset="high", video_preset="high", vide
                                 "items": [p for p, _, _ in photos], "sampled": len(sample)}
 
     # videos: probe each, then test-encode short clips to measure real savings per setting
-    videos = [f for f in live if os.path.splitext(f[0])[1].lower() in VIDEO_EXT and f[1] >= 2_000_000]
+    all_videos = [f for f in live if os.path.splitext(f[0])[1].lower() in VIDEO_EXT]
+    videos = [f for f in all_videos if f[1] >= max(2_000_000, min_video_bytes)]
+    below_min = len(all_videos) - len(videos)
     other_vids = sum(1 for f in live if os.path.splitext(f[0])[1].lower() in (".avi", ".wmv", ".3gp", ".mts", ".m2ts", ".webm"))
     has_ff = bool(_ffmpeg())
     infos, unreadable = {}, 0
@@ -612,6 +614,7 @@ def scan(root, archive_months=24, photo_preset="high", video_preset="high", vide
                                 "unreadable": unreadable, "ffmpeg": has_ff, "codecs": dict(codecs),
                                 "other_formats": other_vids, "max_short": max_short,
                                 "four_k": sum(1 for i in infos.values() if i["short"] >= 2000),
+                                "below_min": below_min, "min_video_bytes": min_video_bytes,
                                 "engine": engine, "engines": {c: engine_label(c, resolve_engine(c, engine)) for c in ("h264", "h265")},
                                 "hardware": {c: bool(hardware_encoder(c)) for c in ("h264", "h265")},
                                 "speed_note": _speed_note(infos)}

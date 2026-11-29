@@ -147,7 +147,7 @@ label.check input{width:18px;height:18px;margin:1px 0 0;accent-color:#F87171}
 const TOKEN = new URLSearchParams(location.hash.slice(1)).get("t") || "";
 const S = {sources: [], sel: null, page: "recover", job: null, files: [], analyses: {}, admin: true,
            system: "", demo: false, out: "", dest: "", types: {Photos:1, Documents:1, Videos:1, Audio:1, Other:1},
-           croot: "", cmax: "", ceng: "auto", cpp: "high", cvp: "high", cvc: "h264", cmonths: 24, cond: null, csel: {duplicates: 1, photos: 1, videos: 1, compress: 1, archives: 0}, freeVerify: true, freeNames: true, freeTrim: true, shred: {}, volumes: null, vol: null, passes: 1, custom: 10, verify: true, verifyEach: false, finalZero: true, removeHpa: true, checks: {}, proof: {}, confirm: "", ssdAck: false, showCarve: false, eraseHelp: {}};
+           croot: "", cmax: "", ceng: "auto", cminv: (() => { try { return localStorage.getItem("cminv") || "1.5"; } catch (e) { return "1.5"; } })(), cpp: "high", cvp: "high", cvc: "h264", cmonths: 24, cond: null, csel: {duplicates: 1, photos: 1, videos: 1, compress: 1, archives: 0}, freeVerify: true, freeNames: true, freeTrim: true, shred: {}, volumes: null, vol: null, passes: 1, custom: 10, verify: true, verifyEach: false, finalZero: true, removeHpa: true, checks: {}, proof: {}, confirm: "", ssdAck: false, showCarve: false, eraseHelp: {}};
 const COLORS = {data: "#2DD4BF", random: "#8B5CF6", zero: "#2A313B", wiped: "#FCD34D"};
 const GROUPS = {Photos: ["jpg","png","gif","bmp","webp","heic"], Documents: ["pdf","docx","xlsx","pptx","doc","xls","ppt","epub","msg"],
                 Videos: ["mp4","mov","avi"], Audio: ["mp3","wav","m4a"], Other: ["zip","jar","sqlite","ole"]};
@@ -474,6 +474,7 @@ function pageCondense(){
       <label>Video quality <select id="cvp" class="input" style="height:34px;min-width:0;flex:none">${Object.entries({high: "High", balanced: "Balanced", small: "Smallest"}).map(([k, v]) => `<option value="${k}" ${S.cvp === k ? "selected" : ""}>${v}</option>`).join("")}</select></label>
       <label>Video format <select id="cvc" class="input" style="height:34px;min-width:0;flex:none"><option value="h264" ${S.cvc === "h264" ? "selected" : ""}>H.264 — plays everywhere</option><option value="h265" ${S.cvc === "h265" ? "selected" : ""}>H.265 — smaller, needs HEVC support</option></select></label>
       <label>Max video resolution <select id="cmax" class="input" style="height:34px;min-width:0;flex:none"><option value="" ${!S.cmax ? "selected" : ""}>Keep original</option><option value="1080" ${S.cmax === "1080" ? "selected" : ""}>1080p (4K → 1080p)</option><option value="720" ${S.cmax === "720" ? "selected" : ""}>720p</option></select></label>
+      <label>Only videos larger than <input id="cminv" type="number" min="0" step="0.1" value="${S.cminv}" class="input" style="height:34px;width:76px;min-width:0;flex:none"> GB</label>
       <label>Video encoding <select id="ceng" class="input" style="height:34px;min-width:0;flex:none"><option value="auto" ${S.ceng !== "software" ? "selected" : ""}>Fast — graphics hardware when available</option><option value="software" ${S.ceng === "software" ? "selected" : ""}>Best compression — processor (slower)</option></select></label>
       <label>Archive folders untouched for <input id="cmonths" type="number" min="1" max="240" value="${S.cmonths}" class="input" style="height:34px;width:70px;min-width:0;flex:none"> months</label>
     </div>
@@ -489,7 +490,7 @@ function pageCondense(){
       <div class="tile"><div class="k">Total size</div><div class="v">${human(c.bytes)}</div></div>
       <div class="tile"><div class="k">Estimated savings (selected)</div><div class="v" style="color:#5EEAD4">${human(total)}</div></div></div>`;
     const extra = (k, m) => k === "duplicates" ? `${m.count.toLocaleString()} extra copies in ${m.groups.toLocaleString()} group(s)` :
-      k === "videos" ? `${m.count} video(s), ${human(m.bytes || 0)} · ${Object.entries(m.codecs || {}).map(([a, b]) => b + " " + a).join(", ")}${m.hdr ? ` · ${m.hdr} HDR` : ""}${m.four_k ? ` · ${m.four_k} in 4K` : ""}${m.other_formats ? ` · ${m.other_formats} AVI/WMV/other not supported` : ""}${!m.ffmpeg ? " · video encoder missing" : ""}` :
+      k === "videos" ? `${m.count} video(s) over ${human(m.min_video_bytes || 0)}, ${human(m.bytes || 0)}${m.below_min ? ` · ${m.below_min} smaller video(s) left as they are` : ""} · ${Object.entries(m.codecs || {}).map(([a, b]) => b + " " + a).join(", ")}${m.hdr ? ` · ${m.hdr} HDR` : ""}${m.four_k ? ` · ${m.four_k} in 4K` : ""}${m.other_formats ? ` · ${m.other_formats} AVI/WMV/other not supported` : ""}${!m.ffmpeg ? " · video encoder missing" : ""}` :
       k === "photos" ? `${m.count.toLocaleString()} JPEG(s), ${human(m.bytes)} · estimate measured on ${m.sampled} sample(s)` :
       k === "compress" ? (m.available ? `${m.count.toLocaleString()} compressible file(s), ${human(m.bytes)}` : "Needs Windows and an NTFS share") :
       `${m.count} folder(s) worth packing of ${m.folders_old} untouched for ${m.months}+ months`;
@@ -774,11 +775,12 @@ function bind(){
   on("cvc", e => { S.cvc = e.target.value; render(); }, "change");
   on("cmax", e => { S.cmax = e.target.value; S.cond = null; render(); }, "change");
   on("ceng", e => { S.ceng = e.target.value; S.cond = null; render(); }, "change");
+  on("cminv", e => { const v = Math.max(0, parseFloat(e.target.value) || 0); S.cminv = String(v); try { localStorage.setItem("cminv", S.cminv); } catch (x) {} S.cond = null; render(); }, "change");
   document.querySelectorAll("[data-vset]").forEach(b => b.onclick = () => { const [c, q] = b.dataset.vset.split(":"); S.cvc = c; S.cvp = q; S.csel.videos = 1; S.autoPicked = false; render(); });
   on("cmonths", e => { S.cmonths = Math.max(1, +e.target.value || 24); S.cond = null; render(); }, "change");
   on("cbrowse", () => act(async () => { const r = await api("/api/pick", {kind: "folder"}); if (r.path){ S.croot = r.path; render(); } }));
-  on("cscan", () => act(async () => { S.cond = null; S.job = await api("/api/condense/scan", {root: S.croot, months: S.cmonths, photo_preset: S.cpp, video_preset: S.cvp, video_codec: S.cvc, max_short: S.cmax, engine: S.ceng}); render(); poll(); }));
-  on("cconnect", () => act(async () => { await api("/api/condense/connect", {root: S.croot, user: $("#cuser").value, password: $("#cpass").value}); S.job = await api("/api/condense/scan", {root: S.croot, months: S.cmonths, photo_preset: S.cpp, video_preset: S.cvp, video_codec: S.cvc, max_short: S.cmax, engine: S.ceng}); render(); poll(); }));
+  on("cscan", () => act(async () => { S.cond = null; S.job = await api("/api/condense/scan", {root: S.croot, months: S.cmonths, photo_preset: S.cpp, video_preset: S.cvp, video_codec: S.cvc, max_short: S.cmax, engine: S.ceng, min_video_gb: S.cminv}); render(); poll(); }));
+  on("cconnect", () => act(async () => { await api("/api/condense/connect", {root: S.croot, user: $("#cuser").value, password: $("#cpass").value}); S.job = await api("/api/condense/scan", {root: S.croot, months: S.cmonths, photo_preset: S.cpp, video_preset: S.cvp, video_codec: S.cvc, max_short: S.cmax, engine: S.ceng, min_video_gb: S.cminv}); render(); poll(); }));
   document.querySelectorAll("[data-cm]").forEach(b => b.onchange = () => { S.csel[b.dataset.cm] = b.checked ? 1 : 0; render(); });
   on("capply", () => act(async () => {
     const methods = Object.keys(CMETH).filter(k => S.csel[k] && S.cond.methods[k].count && !(k === "compress" && !S.cond.methods[k].available));
