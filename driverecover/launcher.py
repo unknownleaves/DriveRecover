@@ -169,6 +169,8 @@ def _main(argv=None):
     ap.add_argument("--no-window", action="store_true", help="print the URL instead of opening a window")
     ap.add_argument("--browser", action="store_true", help="use a browser window instead of the app's own window")
     ap.add_argument("--elevated-restart", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--page", default="", help=argparse.SUPPRESS)
+    ap.add_argument("--select", default="", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     _setup_logging()
     _setup_crash_logging()
@@ -176,17 +178,14 @@ def _main(argv=None):
         f"frozen={getattr(sys, 'frozen', False)} admin={disks.is_admin()} args={sys.argv[1:]}")
 
     selftest = os.environ.get("DRIVERECOVER_SELFTEST", "")
-    if _already_running():
+    # A normal app: open without asking for administrator rights. The window asks only when a
+    # feature that reads drives directly is used (then DriveRecover reopens with permission).
+    if not args.elevated_restart and _already_running():
         log("DriveRecover is already open - brought its window to the front")
         return 0
 
-    if not args.demo and not args.no_elevate and not args.elevated_restart and not disks.is_admin():
-        if disks.relaunch_elevated(sys.argv[1:] + ["--elevated-restart"]):
-            log("relaunched with administrator rights")
-            return 0
-        log("administrator rights declined/unavailable - continuing without them")
-
     app = App(demo=args.demo)
+    app.initial = {"page": args.page, "select": args.select} if args.page else None
     if not selftest or os.environ.get("DRIVERECOVER_UPDATE_FEED"):
         app.updater.start_background()
     httpd, port = serve(app, args.port)

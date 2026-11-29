@@ -18,7 +18,7 @@ import time as _time
 
 from . import condense, core, disks, drivecheck, evidence, freespace, report, updater as _updater
 
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 
 
 def _ui_dir():
@@ -65,6 +65,7 @@ class App:
         self.on_focus = None  # set by the launcher: bring the window to the front
         self.condense_scan = None
         self.on_quit = None   # set by the launcher: close the window and exit
+        self.initial = None   # page/drive to reopen on after "Allow access"
         self.updater = _updater.Updater(VERSION)
         self.pinged = False
         self._disks = []
@@ -494,8 +495,12 @@ def make_handler(app, port_ref):
             return {"version": VERSION, "system": disks.SYSTEM, "admin": disks.is_admin() or app.demo,
                     "demo": app.demo, "sources": app.all_sources(), "disk_error": app.disk_error,
                     "job": app.job.snapshot(10 ** 9) if app.job else None,
-                    "home": os.path.expanduser("~"), "update": app.updater.state(),
+                    "home": os.path.expanduser("~"), "update": app.updater.state(), "initial": self._initial(),
                     "reports": default_report_dir()}
+
+        def _initial(self):
+            i, app.initial = app.initial, None
+            return i
 
         def do_POST(self):
             if not self._auth():
@@ -523,9 +528,24 @@ def make_handler(app, port_ref):
                     disks.open_folder(body["path"])
                     return self._send(200, {"ok": True})
                 if path == "/api/elevate":
-                    ok = disks.relaunch_elevated(["--elevated-restart"])
+                    if app.busy():
+                        raise ValueError("Finish or cancel the current task first.")
+                    args = ["--elevated-restart"]
+                    if body.get("page"):
+                        args += ["--page", str(body["page"])]
+                    if body.get("select"):
+                        args += ["--select", str(body["select"])]
+                    if app.demo:
+                        args.append("--demo")
+                    ok = disks.relaunch_elevated(args)
                     if ok:
-                        threading.Timer(1.5, lambda: os._exit(0)).start()
+                        def bye():
+                            time.sleep(1.0)
+                            if app.on_quit:
+                                app.on_quit()
+                            else:
+                                os._exit(0)
+                        threading.Thread(target=bye, daemon=True).start()
                     return self._send(200, {"ok": ok})
                 if path == "/api/update/check":
                     return self._send(200, app.updater.check())

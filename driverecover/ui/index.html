@@ -202,17 +202,17 @@ function renderChrome(){
     : `${icon("shield", "#2DD4BF", 16)} Read-only — the source drive is never written`;
   $("#banner").innerHTML = S.demo
     ? `<div class="banner">${icon("info", "#FCD34D", 18)} Demo mode: these are practice drives stored as files. No real disk is touched.</div>`
-    : (!S.admin ? `<div class="banner">${icon("warn", "#FCD34D", 18)} DriveRecover isn't running as administrator, so it can't read or wipe drives. Disk image files still work.<button class="btn" id="elev">Restart as administrator</button></div>` : "");
+    : "";
   const u = S.update || {};
   $("#updot").style.display = u.available ? "block" : "none";
-  if (u.available && S.page !== "settings" && S.dismissed !== (u.info || {}).latest && !S.demo && S.admin){
+  if (u.available && S.page !== "settings" && S.dismissed !== (u.info || {}).latest && !S.demo){
     $("#banner").innerHTML = `<div class="banner" style="background:#0F2A27;border-color:#1F5F57;color:#CCFBF1">${icon("info", "#5EEAD4", 18)} DriveRecover ${esc(u.info.latest)} is available — you have ${esc(u.current)}.
       <button class="btn" id="bnotes" style="margin-left:auto;height:34px">What's new</button><button class="btn primary" id="bupdate" style="height:34px">Update now</button><button class="btn" id="blater" style="height:34px">Later</button></div>`;
     $("#bnotes").onclick = () => { S.page = "settings"; render(); };
     $("#blater").onclick = () => { S.dismissed = u.info.latest; render(); };
     $("#bupdate").onclick = () => { S.page = "settings"; render(); if (u.can_install) startUpdate(); else act(() => api("/api/open-url", {url: u.info.page})); };
   }
-  const eb = $("#elev"); if (eb) eb.onclick = () => act(async () => { const r = await api("/api/elevate", {}); if (!r.ok) toast("Couldn't get administrator rights."); else document.body.innerHTML = '<div class="empty">Restarting as administrator… you can close this window.</div>'; });
+
 
   $("#drives").innerHTML = S.sources.length ? S.sources.map(d => `
     <button class="drive" data-id="${esc(d.id)}" aria-pressed="${d.id === S.sel}">
@@ -354,6 +354,17 @@ function pageImage(d){
     <div class="field"><input class="input mono" id="dest" value="${esc(S.dest)}" placeholder="${S.system === "windows" ? "D:\\drive.img" : "/media/backup/drive.img"}" spellcheck="false"><button class="btn" id="browsedest">Browse…</button></div>
     <div class="row"><button class="btn primary" id="goimg">Create image</button></div></section>`;
   return html;
+}
+
+// ---------------------------------------------------------- drive access
+const PAGE_NAME = {recover: "recover files", image: "copy the drive", free: "clean free space", wipe: "wipe the drive"};
+function needsAccess(d){ return !S.admin && d && !(d.image && !d.demo); }
+function accessCard(d){
+  return `<div class="card" style="display:flex;flex-direction:column;gap:14px;align-items:flex-start;max-width:720px">
+    <div class="row" style="gap:12px">${icon("shield", "#2DD4BF", 26)}<h2 style="font-size:17px">Allow DriveRecover to read drives</h2></div>
+    <p style="margin:0;color:#B6C2CF;line-height:1.6">To ${PAGE_NAME[S.page]}, DriveRecover needs to read <strong style="color:#E6EDF3">${esc(d.name)}</strong> directly, which Windows only allows with administrator permission. Click below and choose <strong style="color:#E6EDF3">Yes</strong> — DriveRecover reopens right here with access.</p>
+    <button class="btn primary" id="allowaccess">Allow access</button>
+    <p class="muted" style="margin:0;font-size:13px">Condense and Settings work without this. Disk image files don't need it either.</p></div>`;
 }
 
 // --------------------------------------------------------------- settings
@@ -653,6 +664,7 @@ function render(){
     S.loadingVols = true;
     api("/api/volumes", {}).then(r => { S.volumes = r.volumes; if (r.error) toast(r.error); }).catch(e => toast(e.message)).finally(() => { S.loadingVols = false; render(); });
   }
+  if (needsAccess(d) && !running()){ m.innerHTML = `<div class="wrap"><div><h1>${esc(d.name)}</h1><p class="muted" style="margin:6px 0 0">${esc(label(d))} · ${esc(d.kind)} · ${human(d.size)}</p></div>${accessCard(d)}</div>`; bind(); return; }
   m.innerHTML = `<div class="wrap">${S.page === "recover" ? pageRecover(d) : S.page === "image" ? pageImage(d) : S.page === "free" ? pageFree(d) : pageWipe(d)}</div>`;
   bind();
   if (keep){ const el = document.getElementById(keep); if (el){ el.focus(); try { if (caret != null) el.setSelectionRange(caret, caret); } catch(e){} } }
@@ -728,6 +740,11 @@ function bind(){
   }));
   on("openlog", () => act(() => api("/api/open-file", {path: S.job.result.log})));
   on("cagain", () => { S.job = null; render(); });
+  on("allowaccess", () => act(async () => {
+    const r = await api("/api/elevate", {page: S.page, select: S.sel || ""});
+    if (!r.ok) throw new Error("Windows didn't give permission. Click Allow access again and choose Yes.");
+    document.querySelector("main").innerHTML = '<div class="empty">Reopening DriveRecover with drive access…</div>';
+  }));
   on("updcheck", () => act(async () => { S.update = await api("/api/update/check", {}); render(); }));
   on("updnow", () => startUpdate());
   on("updpage", () => act(() => api("/api/open-url", {url: S.update.info.page})));
@@ -773,6 +790,7 @@ async function poll(){
 
 function apply(st){
   S.update = st.update; S.reports = st.reports;
+  if (st.initial){ if (st.initial.page) S.page = st.initial.page; if (st.initial.select) S.sel = st.initial.select; }
   S.sources = st.sources; S.admin = st.admin; S.system = st.system; S.demo = st.demo; S.diskError = st.disk_error;
   if (!S.sel || !cur()){ const first = S.sources.find(d => !d.system) || S.sources[0]; S.sel = first ? first.id : null; }
 }

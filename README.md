@@ -96,7 +96,7 @@ The script:
 - adds Start Menu and Desktop shortcuts
 - registers the app in **Settings → Apps** so you can uninstall it there
 
-Installing doesn't need admin rights. The app asks for them when it starts. The installer opens DriveRecover when it's done.
+Installing doesn't need admin rights, and DriveRecover opens like any app. Windows asks for permission only when you use a feature that reads drives directly. The installer opens DriveRecover when it's done.
 
 If it doesn't open, run `Get-Content "$env:TEMP\DriveRecover.log" -Tail 30` and look at the last lines.
 

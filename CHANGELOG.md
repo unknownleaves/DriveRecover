@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.0
+- **Opens like a normal app** - no Windows permission prompt when you start it. DriveRecover asks only when you use something that reads drives directly (Recover, Create image, Clean free space, Secure wipe), then reopens on the same screen with access. Condense, Settings and updates never ask.
+- Updates install without any permission prompt.
+- New simpler PowerShell installer: downloads the tested installer, checks its SHA-256 and installs it.
+
 ## 1.5.0
 - **Updates:** DriveRecover checks for new versions when it opens and every 6 hours. A banner offers **Update now**, and **Settings** (gear icon) shows your version, release notes and a "Check for updates" button.
 - Updates download the tested installer, verify its SHA-256 against GitHub, install silently and reopen the app.

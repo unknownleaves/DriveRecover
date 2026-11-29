@@ -32,6 +32,8 @@ def _ps(script, timeout=60, check=False):
 
 # ------------------------------------------------------------------- admin
 def is_admin():
+    if os.environ.get("DRIVERECOVER_FORCE_NONADMIN") == "1":   # testing aid
+        return False
     if SYSTEM == "windows":
         try:
             import ctypes
