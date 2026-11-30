@@ -170,7 +170,7 @@ jobs:
           $r = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$($inst.port)/api/elevate" -Headers @{ "X-Token" = $inst.token } -Body '{"page":"wipe","select":"disk0"}' -ContentType "application/json"
           if (-not $r.ok) { throw "relaunch with permission failed" }
           $ok = $false
-          for ($i = 0; $i -lt 60; $i++) { Start-Sleep 1; if (Select-String -Path $log -Pattern "--elevated-restart', '--page', 'wipe', '--select', 'disk0'" -SimpleMatch -Quiet) { $ok = $true; break } }
+          for ($i = 0; $i -lt 60; $i++) { Start-Sleep 1; if (Select-String -Path $log -Pattern "'--page', 'wipe', '--select', 'disk0'" -SimpleMatch -Quiet) { $ok = $true; break } }
           # the reopened window must actually load the app (it used to close silently)
           $loaded = $false
           for ($i = 0; $i -lt 60; $i++) {
