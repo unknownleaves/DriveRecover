@@ -50,7 +50,19 @@ def write(folder, disk, check, wipe, ev_before, ev_after, version, hpa_removed=F
     issues = (check or {}).get("issues") or []
     unknown = (check or {}).get("unknown") or []
 
-    if ok and not issues:
+    if wipe.get("status") == "completed_unverified":
+        vclass, vtitle = "warn", "Overwrite finished - NOT verified."
+        vtext = ("Every user-addressable sector was written, but verification was turned off, so nothing was "
+                 "read back. This report is not proof that the drive is clean.")
+    elif ok and disk.get("ssd") and not disk.get("image"):
+        vclass, vtitle = "warn", "Overwrite verified - SSD caveat."
+        vtext = (f"All {human(wipe['size'])} ({wipe['size']:,} bytes) the SSD exposes were overwritten {wipe['passes']} time(s) "
+                 "and read back with zero mismatches. An SSD also keeps spare and retired blocks that no software "
+                 "can address, so old data may survive there. For a full purge use the drive's built-in Secure "
+                 "Erase / Sanitize (or crypto-erase) and record that alongside this report.")
+        if ev_after:
+            vtext += f" The sectors that held the {len(ev_after)} proof file(s) now read back as zeros."
+    elif ok and not issues:
         vclass, vtitle = "ok", "Wipe complete and verified."
         vtext = (f"All {human(wipe['size'])} ({wipe['size']:,} bytes) of user-addressable storage were overwritten "
                  f"{wipe['passes']} time(s) and read back with zero mismatches.")
@@ -61,7 +73,9 @@ def write(folder, disk, check, wipe, ev_before, ev_after, version, hpa_removed=F
         vtext = "Every user-addressable sector was overwritten and verified, but the drive check found areas software can't reach."
     else:
         vclass, vtitle = "bad", "Verification FAILED."
-        vtext = f"{wipe['bad_regions']} region(s) did not read back as written. Treat this drive as NOT sanitized."
+        vtext = (f"{wipe['bad_regions']} region(s) did not read back as written"
+                 f"{' (' + str(wipe.get('unreadable_regions')) + ' could not be read at all)' if wipe.get('unreadable_regions') else ''}. "
+                 "Treat this drive as NOT sanitized.")
 
     sec = (check or {}).get("security") or {}
     smart = (check or {}).get("smart")

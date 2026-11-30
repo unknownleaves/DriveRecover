@@ -453,19 +453,29 @@ def secure_erase_help(disk):
 
 # ------------------------------------------------------------------- helpers
 def same_device(path_a, disk):
-    """Best effort: is folder path_a stored on the given disk?"""
+    """Is folder path_a stored on the given disk? True / False, or None when it can't be told
+    (callers must treat None as "refuse", never as "different drive")."""
     try:
-        if SYSTEM == "windows":
-            drive = os.path.splitdrive(os.path.abspath(path_a))[0].upper()
-            return drive in [v.upper() for v in disk.get("volumes", [])]
-        p = os.path.realpath(path_a)
+        p = os.path.abspath(path_a)
         while not os.path.exists(p):
-            p = os.path.dirname(p)
+            parent = os.path.dirname(p)
+            if parent == p:
+                break
+            p = parent
+        p = os.path.realpath(p)          # resolves symlinks, junctions and subst drive letters
+        if SYSTEM == "windows":
+            if p.startswith("\\\\?\\UNC\\") or (p.startswith("\\\\") and not p.startswith("\\\\?\\")):
+                return False             # network path: never on a local disk
+            p = p[4:] if p.startswith("\\\\?\\") else p
+            drive = os.path.splitdrive(p)[0].upper()
+            if not drive:
+                return None
+            return drive in [v.upper() for v in disk.get("volumes", [])]
         while not os.path.ismount(p):
             p = os.path.dirname(p)
         return p in disk.get("volumes", [])
     except Exception:
-        return False
+        return None
 
 
 def pick(kind, initial=""):

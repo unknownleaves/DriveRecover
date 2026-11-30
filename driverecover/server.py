@@ -16,9 +16,9 @@ from importlib import resources
 
 import time as _time
 
-from . import condense, core, disks, drivecheck, evidence, freespace, report, updater as _updater
+from . import policy, condense, core, disks, drivecheck, evidence, freespace, report, updater as _updater
 
-VERSION = "1.9.0"
+VERSION = "1.10.0"
 
 
 def _ui_dir():
@@ -71,6 +71,7 @@ class App:
         self.pinged = False
         self._disks = []
         self.disk_error = None
+        self._admit = threading.Lock()
         self.refresh_disks()
 
     # ---------------------------------------------------------------- disks
@@ -109,10 +110,13 @@ class App:
         return self.job is not None and self.job.state == "running"
 
     def start(self, kind, meta, fn):
-        if self.busy():
-            raise ValueError("Another task is still running. Cancel it first.")
-        job = Job(kind, meta)
-        self.job = job
+        # check-and-claim under one lock: two requests arriving together (ThreadingHTTPServer)
+        # must not both start a job (review finding F06)
+        with self._admit:
+            if self.busy():
+                raise ValueError("Another task is still running. Cancel it first.")
+            job = Job(kind, meta)
+            self.job = job
 
         def progress(p):
             with job.lock:
@@ -156,11 +160,12 @@ class App:
         if not out:
             raise ValueError("Choose a folder to save recovered files to.")
         out = os.path.abspath(os.path.expanduser(out))
-        if not d.get("image") and disks.same_device(out, d):
-            raise ValueError("That folder is on the drive you're recovering from. Saving there would "
-                             "overwrite the very files you're trying to get back. Choose a folder on "
-                             "a different drive.")
-        out = os.path.join(out, "DriveRecover " + time.strftime("%Y-%m-%d %H.%M"))
+        policy.check_carve_output(out, d)
+        base = os.path.join(out, "DriveRecover " + time.strftime("%Y-%m-%d %H.%M"))
+        out, k = base, 1
+        while os.path.exists(out):          # a second run in the same minute gets its own folder
+            k += 1
+            out = f"{base} ({k})"
         types = body.get("types") or None
         return self.start("carve", {"source": d["id"], "name": d["name"], "out": out},
                           lambda job, p, f: core.carve(d["path"], out, d["size"] or None, types=types,
@@ -172,8 +177,7 @@ class App:
         if not dest:
             raise ValueError("Choose where to save the image file.")
         dest = os.path.abspath(os.path.expanduser(dest))
-        if not d.get("image") and disks.same_device(os.path.dirname(dest), d):
-            raise ValueError("The image must be saved on a different drive from the one you're copying.")
+        policy.check_image_dest(dest, d)
         free = shutil.disk_usage(os.path.dirname(dest)).free
         if d["size"] and free < d["size"]:
             raise ValueError(f"Not enough free space: the image needs {core.human(d['size'])}, "
@@ -208,13 +212,7 @@ class App:
     def do_wipe(self, body):
         d = self.find(body["source"])
         passes = int(body.get("passes", 1))
-        if not 1 <= passes <= 35:
-            raise ValueError("Passes must be between 1 and 35.")
-        if (body.get("confirm") or "").strip() != d["confirm"]:
-            raise ValueError(f'Type {d["confirm"]} exactly to confirm.')
-        if d.get("system"):
-            raise ValueError("This is the drive your computer is running from. To wipe it, boot from "
-                             "a USB stick instead.")
+        policy.check_wipe(d, body.get("confirm"), passes)
         verify = bool(body.get("verify", True))
         verify_each = bool(body.get("verify_each", False))
         final_zero = bool(body.get("final_zero", True))
@@ -233,6 +231,7 @@ class App:
                     size = drivecheck.remove_hpa_linux(d, check["hpa"]["native_sectors"])
                     hpa_removed = True
                 disks.prepare_for_wipe(d)
+            res = None
             try:
                 res = core.wipe(d["path"], passes, verify, size, progress=p, cancel=job.cancel,
                                 verify_each=verify_each, final_zero=final_zero)
@@ -249,8 +248,10 @@ class App:
                 if real:
                     try:
                         disks.finish_after_wipe(d)
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        traceback.print_exc()
+                        if res is not None:   # shown with the result instead of silently ignored
+                            res["cleanup_error"] = f"Couldn't bring the drive back online: {e}"
                 self.evidence.pop(d["id"], None)
                 self.checks.pop(d["id"], None)
         return self.start("wipe", {"source": d["id"], "name": d["name"], "passes": passes,

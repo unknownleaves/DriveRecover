@@ -16,6 +16,7 @@ If the app is closed mid-way, the temp folder is removed at the next run.
 
 import errno
 import os
+import re
 import random
 import shutil
 import subprocess
@@ -39,10 +40,31 @@ def tmp_dir(mount):
     return os.path.join(mount, TMP_NAME)
 
 
+OWNER_MARK = ".driverecover-owned"
+
+
 def cleanup_leftovers(mount):
+    """Remove fill files left by an interrupted run - only from a folder DriveRecover created
+    (marker file), never a same-named folder someone else made (review finding F07)."""
     d = tmp_dir(mount)
-    if os.path.isdir(d):
-        shutil.rmtree(d, ignore_errors=True)
+    if not os.path.lexists(d):
+        return
+    def ours():
+        if os.path.isfile(os.path.join(d, OWNER_MARK)):
+            return True
+        # left by a version before the marker: only fillNNNNNN.bin files and the names folder
+        return all(re.fullmatch(r"fill\d{6}\.bin|names", n) for n in os.listdir(d))
+    if os.path.islink(d) or not os.path.isdir(d) or not ours():
+        raise ValueError(f"{d} exists but wasn't created by DriveRecover, so it won't be touched. "
+                         "Move or rename it, then try again.")
+    shutil.rmtree(d, ignore_errors=True)
+
+
+def make_work_dir(mount):
+    d = tmp_dir(mount)
+    os.makedirs(d)
+    open(os.path.join(d, OWNER_MARK), "w").close()
+    return d
 
 
 # ------------------------------------------------------------------ uncached reads
@@ -132,8 +154,7 @@ def wipe_free_space(mount, fs="", ssd=False, verify=True, clear_names=True, trim
     progress = progress or (lambda d: None)
     mount = os.path.abspath(mount)
     cleanup_leftovers(mount)
-    work = tmp_dir(mount)
-    os.makedirs(work)
+    work = make_work_dir(mount)
     if IS_WINDOWS:
         subprocess.run(["attrib", "+h", work], capture_output=True, creationflags=0x08000000)
     if before_fill:

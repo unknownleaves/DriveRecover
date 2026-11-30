@@ -8,6 +8,7 @@ Every long operation takes:
 """
 
 import math
+import errno
 import os
 import random
 import re
@@ -36,6 +37,14 @@ def human(n):
 
 
 # --------------------------------------------------------------------------- I/O
+class ReadError(OSError):
+    """A region could not be read. Never treated as data (a failed read is not a block of zeros)."""
+
+    def __init__(self, offset, length, why=""):
+        super().__init__(f"read failed at byte {offset:,} ({length:,} bytes){': ' + why if why else ''}")
+        self.offset, self.length = offset, length
+
+
 class Source:
     """Read-only random access to a raw device or an image file."""
 
@@ -43,6 +52,11 @@ class Source:
         self.path = path
         self.fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
         self.size = size or self._size()
+        self.bad_sectors = 0        # sectors read_at had to substitute with zeros
+
+    def _pread(self, offset, length):
+        os.lseek(self.fd, offset, os.SEEK_SET)
+        return os.read(self.fd, length)
 
     def _size(self):
         try:
@@ -70,20 +84,46 @@ class Source:
         start = offset // ALIGN * ALIGN
         end = min(-(-(offset + length) // ALIGN) * ALIGN, -(-self.size // SECTOR) * SECTOR)
         try:
-            os.lseek(self.fd, start, os.SEEK_SET)
-            buf = os.read(self.fd, end - start)
+            buf = self._pread(start, end - start)
         except OSError:
             buf = self.read_skip_bad(start, end - start)
         return buf[offset - start: offset - start + length]
 
+    def read_exact(self, offset, length):
+        """Read exactly `length` bytes or raise ReadError. Used where a substituted zero would be
+        mistaken for real data (wipe verification): no zero-filling, no short results."""
+        if offset < 0 or offset + length > self.size:
+            raise ReadError(offset, length, "outside the device")
+        start = offset // ALIGN * ALIGN
+        end = min(-(-(offset + length) // ALIGN) * ALIGN, -(-self.size // SECTOR) * SECTOR)
+        buf = bytearray()
+        pos = start
+        while pos < end:
+            try:
+                part = self._pread(pos, end - pos)
+            except OSError as e:
+                raise ReadError(offset, length, str(e)) from e
+            if not part:
+                break
+            buf += part
+            pos += len(part)
+        out = bytes(buf[offset - start: offset - start + length])
+        if len(out) != length:
+            raise ReadError(offset, length, f"short read ({len(out):,} bytes)")
+        return out
+
     def read_skip_bad(self, start, length):
-        """Read sector by sector, substituting zeros for unreadable sectors."""
+        """Read sector by sector, substituting zeros for unreadable sectors (recovery/imaging only;
+        counted in self.bad_sectors so callers can report it)."""
         out = bytearray()
         for s in range(start, start + length, SECTOR):
             try:
-                os.lseek(self.fd, s, os.SEEK_SET)
-                out += os.read(self.fd, SECTOR).ljust(SECTOR, b"\0")
+                part = self._pread(s, SECTOR)
+                if len(part) < SECTOR and s + SECTOR <= self.size:
+                    self.bad_sectors += 1
+                out += part.ljust(SECTOR, b"\0")
             except OSError:
+                self.bad_sectors += 1
                 out += b"\0" * SECTOR
         return bytes(out)
 
@@ -144,7 +184,7 @@ def p_jpeg(src, off, maxsz):
     L = Lazy(src, off, maxsz)
     b = L.b
     i = 2
-    while L.need(i + 4):
+    while L.need(i + 2):
         if b[i] != 0xFF:
             return None
         m = b[i + 1]
@@ -155,7 +195,9 @@ def p_jpeg(src, off, maxsz):
             i += 2
             continue
         if m == 0xD9:
-            return i + 2
+            return i + 2          # end marker may be the very last 2 bytes available
+        if not L.need(i + 4):
+            return None
         seglen = (b[i + 2] << 8) | b[i + 3]
         if seglen < 2:
             return None
@@ -560,8 +602,9 @@ def carve(path, out_dir, size=None, types=None, min_size=128, nested=False, star
     os.makedirs(out, exist_ok=True)
     found = Counter()
     total_bytes = 0
-    with Source(path, size) as src, open(os.path.join(out, "recovery_log.csv"), "w") as log:
-        log.write("file,type,offset,size\n")
+    with Source(path, size) as src, open(os.path.join(out, "recovery_log.csv"), "a") as log:
+        if log.tell() == 0:
+            log.write("file,type,offset,size,written,status\n")
         skip_until = 0
         overlap = 64
         rate = Rate()
@@ -595,28 +638,41 @@ def carve(path, out_dir, size=None, types=None, min_size=128, nested=False, star
                 ext = kind(src, off, fsize) if callable(kind) else kind
                 rel = f"{ext}/{found[ext]:06d}_{off:012x}.{ext}"
                 os.makedirs(os.path.join(out, ext), exist_ok=True)
-                intact = True
-                with open(os.path.join(out, rel), "wb") as f:
+                # copy to a temporary name; only a complete, fully readable copy gets the real name
+                bad_before = src.bad_sectors
+                written = 0
+                tmp = os.path.join(out, rel + ".partial")
+                with open(tmp, "wb") as f:          # our own temp name; the final name is never overwritten
                     left, o = fsize, off
                     while left:
                         part = src.read_at(o, min(left, CHUNK))
                         if not part:
-                            intact = False
                             break
                         f.write(part)
                         o += len(part)
                         left -= len(part)
-                log.write(f"{rel},{ext},{off},{fsize}\n")
+                        written += len(part)
+                intact = written == fsize and src.bad_sectors == bad_before
+                if not intact:
+                    rel = f"{ext}/{found[ext]:06d}_{off:012x}_incomplete.{ext}"
+                stem, dot, x = rel.rpartition(".")
+                k = 1
+                while os.path.exists(os.path.join(out, rel)):    # resumed run: keep both
+                    k += 1
+                    rel = f"{stem}_{k}.{x}"
+                os.replace(tmp, os.path.join(out, rel))
+                why = "ok" if intact else ("unreadable sectors filled with zeros" if written == fsize else "truncated")
+                log.write(f"{rel},{ext},{off},{fsize},{written},{why}\n")
                 log.flush()
                 found[ext] += 1
-                total_bytes += fsize
+                total_bytes += written
                 skip_until = max(skip_until, off + fsize)
                 speed, left = rate.eta(off - start, src.size - start)
                 progress({"phase": "carve", "done": off, "total": src.size,
                           "pct": off / src.size * 100, "speed": speed, "eta": left,
                           "found": sum(found.values()), "bytes": total_bytes, "by_type": dict(found)})
                 on_file({"file": rel, "path": os.path.join(out, rel), "ext": ext,
-                         "group": group_of(ext), "offset": off, "size": fsize,
+                         "group": group_of(ext), "offset": off, "size": written,
                          "intact": intact})
             pos += CHUNK
             done = min(pos, src.size)
@@ -631,33 +687,57 @@ def carve(path, out_dir, size=None, types=None, min_size=128, nested=False, star
 
 # ------------------------------------------------------------------------ image
 def make_image(path, dest, size=None, progress=None, cancel=None):
+    """Sector-by-sector copy. Written to <dest>.partial and renamed only once complete, so an
+    interrupted run never leaves something that looks like a finished image. Unreadable sectors
+    are zero-filled (as ddrescue does) and counted in the result."""
     cancel = cancel or threading.Event()
     progress = progress or (lambda d: None)
     if os.path.abspath(dest) == os.path.abspath(path):
         raise ValueError("The image can't be written onto the source.")
+    if os.path.exists(dest):
+        if not os.path.isfile(dest):
+            raise ValueError("The image destination must be a file, not a drive or folder.")
+        try:
+            if os.path.samefile(dest, path):
+                raise ValueError("The image can't be written onto the source.")
+        except OSError:
+            pass
+    tmp = dest + ".partial"
     bad = 0
-    with Source(path, size) as src, open(dest, "wb") as f:
-        rate = Rate()
-        off = 0
-        while off < src.size:
-            if cancel.is_set():
-                raise Cancelled()
-            n = min(CHUNK, src.size - off)
+    ok = False
+    try:
+        with Source(path, size) as src, open(tmp, "wb") as f:
+            rate = Rate()
+            off = 0
+            while off < src.size:
+                if cancel.is_set():
+                    raise Cancelled()
+                n = min(CHUNK, src.size - off)
+                try:
+                    data = src._pread(off, -(-n // SECTOR) * SECTOR)[:n]
+                    if len(data) < n:
+                        raise OSError
+                except OSError:
+                    data = src.read_skip_bad(off, -(-n // SECTOR) * SECTOR)[:n]
+                    bad += 1
+                f.write(data.ljust(n, b"\0"))
+                off += n
+                speed, left = rate.eta(off, src.size)
+                progress({"phase": "image", "done": off, "total": src.size,
+                          "pct": off / src.size * 100, "speed": speed, "eta": left,
+                          "bad_chunks": bad})
+            f.flush()
+            os.fsync(f.fileno())
+            res = {"size": src.size, "bad_chunks": bad, "bad_sectors": src.bad_sectors, "dest": dest}
+        os.replace(tmp, dest)
+        ok = True
+        return res
+    finally:
+        if not ok:
             try:
-                os.lseek(src.fd, off, os.SEEK_SET)
-                data = os.read(src.fd, -(-n // SECTOR) * SECTOR)[:n]
-                if len(data) < n:
-                    raise OSError
+                os.remove(tmp)
             except OSError:
-                data = src.read_skip_bad(off, -(-n // SECTOR) * SECTOR)[:n]
-                bad += 1
-            f.write(data.ljust(n, b"\0"))
-            off += n
-            speed, left = rate.eta(off, src.size)
-            progress({"phase": "image", "done": off, "total": src.size,
-                      "pct": off / src.size * 100, "speed": speed, "eta": left,
-                      "bad_chunks": bad})
-        return {"size": src.size, "bad_chunks": bad, "dest": dest}
+                pass
 
 
 # ------------------------------------------------------------------------- wipe
@@ -681,13 +761,30 @@ def _buffer(pattern, length, rng):
     return (pattern * (length // len(pattern) + 1))[:length]
 
 
+# fsync on some raw devices just isn't supported (not an I/O failure)
+_FLUSH_UNSUPPORTED = {getattr(errno, n) for n in ("EINVAL", "ENOTSUP", "EOPNOTSUPP", "ENOTTY", "EROFS")
+                      if hasattr(errno, n)}
+
+
+def _flush(fd):
+    """Push written data to the device. Returns "ok" or "unsupported"; a real I/O error raises,
+    because a wipe whose writes may not have reached the disk must not be reported as done."""
+    try:
+        os.fsync(fd)
+        return "ok"
+    except OSError as e:
+        if e.errno in _FLUSH_UNSUPPORTED or getattr(e, "winerror", None) in (1, 50, 87):
+            return "unsupported"
+        raise
+
+
 def _drop_cache(fd):
     """Make the next read come from the disk, not the OS cache (Linux block devices/files).
     Windows physical-drive handles and macOS /dev/rdisk are uncached already."""
     try:
         os.fsync(fd)
     except OSError:
-        pass
+        pass   # read-only handle: nothing of ours to flush
     if hasattr(os, "posix_fadvise"):
         try:
             os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
@@ -736,12 +833,16 @@ def wipe(path, passes=1, verify=True, size=None, progress=None, cancel=None,
                 buf = expected(pat, rng, ln, fixed)
                 w = 0
                 while w < ln:
-                    w += os.write(fd, buf[w:])
+                    n_w = os.write(fd, buf[w:])
+                    if n_w <= 0:
+                        raise OSError(f"the drive stopped accepting writes at byte {off + w:,}")
+                    w += n_w
                 off += ln
                 overall = (done_steps * total + off) / (steps * total)
                 speed, left = rate.eta(overall, 1.0)
                 progress({"phase": "wipe", "pass": n, "passes": len(plan), "pattern": entry["pattern"],
                           "done": off, "total": total, "pct": overall * 100, "eta": left, "log": log})
+            entry["flush"] = _flush(fd)
             _drop_cache(fd)
         finally:
             os.close(fd)
@@ -751,7 +852,8 @@ def wipe(path, passes=1, verify=True, size=None, progress=None, cancel=None,
         if n in verify_set:
             t1 = time.time()
             rng = random.Random(seed + n)
-            bad = 0
+            bad = unreadable = 0
+            first_bad = None
             with Source(path, total) as src:
                 _drop_cache(src.fd)
                 off = 0
@@ -759,8 +861,15 @@ def wipe(path, passes=1, verify=True, size=None, progress=None, cancel=None,
                     if cancel.is_set():
                         raise Cancelled()
                     ln = min(CHUNK, total - off)
-                    if src.read_at(off, ln) != expected(pat, rng, ln, fixed):
+                    want = expected(pat, rng, ln, fixed)   # always advance the pattern stream
+                    try:
+                        got = src.read_exact(off, ln)
+                    except ReadError:
+                        got = None
+                        unreadable += 1
+                    if got != want:
                         bad += 1
+                        first_bad = off if first_bad is None else first_bad
                     off += ln
                     overall = (done_steps * total + off) / (steps * total)
                     speed, left = rate.eta(overall, 1.0)
@@ -769,12 +878,19 @@ def wipe(path, passes=1, verify=True, size=None, progress=None, cancel=None,
             done_steps += 1
             entry["verified"] = True
             entry["bad_regions"] = bad
+            entry["unreadable_regions"] = unreadable
+            entry["first_bad_offset"] = first_bad
             entry["verify_seconds"] = round(time.time() - t1, 1)
         else:
             entry["verified"] = False
         log.append(entry)
 
     bad_total = sum(e.get("bad_regions", 0) for e in log)
+    unreadable_total = sum(e.get("unreadable_regions", 0) for e in log)
+    # "verified": every byte was read back and matched. "completed_unverified": written, never read
+    # back - not proof of anything. "failed": some region didn't read back as written (or at all).
+    status = "failed" if bad_total else ("verified" if verify_set else "completed_unverified")
     return {"size": total, "passes": len(plan), "verified": bool(verify_set), "verify_each": verify_each,
-            "bad_regions": bad_total, "ok": bad_total == 0, "log": log,
+            "bad_regions": bad_total, "unreadable_regions": unreadable_total, "status": status,
+            "ok": status == "verified", "log": log,
             "final_pattern": log[-1]["pattern"], "started": started, "finished": time.time()}
