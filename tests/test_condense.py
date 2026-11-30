@@ -9,7 +9,16 @@ from driverecover.core import human
 
 local = sys.argv[1]
 use = sys.argv[2] if len(sys.argv) > 2 else local
-shutil.rmtree(local, ignore_errors=True)
+# This test deletes and rebuilds its folder. Refuse anything that isn't a fresh path or a folder
+# this test made before (marker file), so a typo can't erase real data (review roadmap item).
+MARKER = ".driverecover-test-fixture"
+if os.path.exists(local):
+    if not os.path.isfile(os.path.join(local, MARKER)):
+        sys.exit(f"Refusing to use {local}: it already exists and wasn't created by this test. "
+                 "Pass a path that doesn't exist yet.")
+    shutil.rmtree(local)
+os.makedirs(local)
+open(os.path.join(local, MARKER), "w").close()
 for d in ("Photos/2023", "Photos/Imported", "Videos", "Docs", "Old Projects/logs"):
     os.makedirs(os.path.join(local, d))
 J = lambda *p: os.path.join(local, *p)

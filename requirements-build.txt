@@ -1,0 +1,6 @@
+# Exact versions the release builds use (from the last green CI build). Bump deliberately, one at a
+# time, and let CI prove the new version before it ships (review finding F08: unpinned dependencies).
+pyinstaller==6.22.3
+pywebview==6.2.1
+pillow==13.0.0
+imageio-ffmpeg==0.8.2

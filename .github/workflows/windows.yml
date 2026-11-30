@@ -23,7 +23,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install build tools
-        run: python -m pip install --disable-pip-version-check pyinstaller pywebview pillow imageio-ffmpeg
+        run: python -m pip install --disable-pip-version-check -r requirements-build.txt
 
       - name: Check the window component loads
         run: python -c "import webview, clr; from webview.platforms import winforms; print('window component OK')"
@@ -59,12 +59,20 @@ jobs:
           if ($bin -match "requireAdministrator") { throw "the app still asks for administrator rights when it opens" }
           "opens without an administrator prompt (manifest: asInvoker)"
 
+      - name: "Test: safety regressions (review findings; temp files only, no drives touched)"
+        run: |
+          python -m unittest tests/test_safety.py -v
+          if ($LASTEXITCODE -ne 0) { throw "safety tests failed" }
+
       - name: "Test: Condense over a real Windows network share (SMB)"
         run: |
           New-Item -ItemType Directory -Force C:\drshare | Out-Null
           New-SmbShare -Name drshare -Path C:\drshare -FullAccess Everyone | Out-Null
           python tests\test_condense.py C:\drshare\lib "\\localhost\drshare\lib"
           if ($LASTEXITCODE -ne 0) { throw "condense test failed" }
+          # share sign-in goes through WNetAddConnection2W (password never on a command line)
+          python -c "from driverecover import condense`ntry:`n    condense.connect_share(r'\\localhost\drshare', 'nobody-here', 'wrong-password')`nexcept ValueError as e:`n    print('bad credentials refused:', e)`nelse:`n    raise SystemExit('bad credentials were accepted')"
+          if ($LASTEXITCODE -ne 0) { throw "share sign-in check failed" }
 
       - name: Build the installer
         run: |
@@ -211,6 +219,31 @@ jobs:
           name: DriveRecover-Setup
           path: dist/DriveRecover-Setup.exe
 
+  tests:
+    name: Tests on Linux and macOS
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: python -m pip install --disable-pip-version-check pillow==13.0.0 imageio-ffmpeg==0.8.2
+      - name: "Test: safety regressions (temp files only, no drives touched)"
+        run: python -m unittest tests/test_safety.py -v
+      - name: "Test: Condense end to end"
+        run: python tests/test_condense.py "$RUNNER_TEMP/condense-fixture"
+      - name: "Test: CLI refuses unknown and system targets"
+        run: |
+          set +e
+          python driverecover-cli.py wipe /dev/definitely-not-a-disk < /dev/null
+          [ $? -ne 0 ] || { echo "CLI accepted an unknown target"; exit 1; }
+
   arm64:
     name: Test on Windows on ARM
     needs: build
@@ -246,7 +279,7 @@ jobs:
 
   release:
     name: Publish release (only after the x64 and ARM tests passed)
-    needs: [build, arm64]
+    needs: [build, arm64, tests]
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
@@ -272,3 +305,16 @@ jobs:
           } else {
             gh release upload $tag dist/DriveRecover-Setup.exe --clobber
           }
+          # v1.9.0 was published with no installer attached and nothing noticed: check it's really there
+          $want = (Get-FileHash dist/DriveRecover-Setup.exe -Algorithm SHA256).Hash.ToLower()
+          $size = (Get-Item dist/DriveRecover-Setup.exe).Length
+          for ($i = 0; $i -lt 10; $i++) {
+            $a = gh api "repos/${{ github.repository }}/releases/tags/$tag" --jq '.assets[] | select(.name == "DriveRecover-Setup.exe") | [.size, .digest] | @tsv'
+            if ($a) { break }
+            Start-Sleep 6
+          }
+          if (-not $a) { throw "The release $tag has no DriveRecover-Setup.exe attached" }
+          $got = $a -split "`t"
+          if ([int64]$got[0] -ne $size) { throw "Attached installer is $($got[0]) bytes, expected $size" }
+          if ($got[1] -ne "sha256:$want") { throw "Attached installer digest $($got[1]) doesn't match sha256:$want" }
+          Write-Host "Release $tag has DriveRecover-Setup.exe ($size bytes, sha256:$want)"
