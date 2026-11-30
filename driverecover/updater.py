@@ -149,7 +149,11 @@ class Updater:
         if i.get("size") and got != i["size"]:
             os.remove(dest)
             raise ValueError(f"The download is incomplete ({got:,} of {i['size']:,} bytes). Try again.")
-        if i.get("sha256") and h.hexdigest() != i["sha256"]:
+        if not i.get("sha256"):
+            os.remove(dest)
+            raise ValueError("GitHub didn't publish a SHA-256 for this installer, so it can't be checked - "
+                             "not installed. Download it from the releases page instead.")
+        if h.hexdigest() != i["sha256"]:
             os.remove(dest)
             raise ValueError("The downloaded installer doesn't match GitHub's published SHA-256 - not installed.")
         return dest, h.hexdigest()

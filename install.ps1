@@ -62,10 +62,19 @@ function Install-DriveRecover {
 
     # ---------------------------------------------------------------- find the release
     Step 'Finding the latest DriveRecover release'
-    $rel = Invoke-RestMethod -UseBasicParsing -Uri "https://api.github.com/repos/$Repo/releases/latest" `
-        -Headers @{ 'User-Agent' = 'DriveRecover-install'; 'Accept' = 'application/vnd.github+json' }
+    $hdr = @{ 'User-Agent' = 'DriveRecover-install'; 'Accept' = 'application/vnd.github+json' }
+    $rel = Invoke-RestMethod -UseBasicParsing -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers $hdr
     $asset = $rel.assets | Where-Object { $_.name -eq 'DriveRecover-Setup.exe' } | Select-Object -First 1
-    if (-not $asset) { throw "The latest release ($($rel.tag_name)) has no DriveRecover-Setup.exe." }
+    if (-not $asset) {
+        # a release published without its installer: fall back to the newest one that has it
+        $latestTag = $rel.tag_name
+        $rel = Invoke-RestMethod -UseBasicParsing -Uri "https://api.github.com/repos/$Repo/releases?per_page=15" -Headers $hdr |
+            Where-Object { -not $_.draft -and -not $_.prerelease -and ($_.assets | Where-Object { $_.name -eq 'DriveRecover-Setup.exe' }) } |
+            Select-Object -First 1
+        if (-not $rel) { throw "No DriveRecover release has a DriveRecover-Setup.exe to install." }
+        $asset = $rel.assets | Where-Object { $_.name -eq 'DriveRecover-Setup.exe' } | Select-Object -First 1
+        Write-Host "    $latestTag has no installer attached - using $($rel.tag_name) instead" -ForegroundColor Yellow
+    }
     $version = $rel.tag_name.TrimStart('v')
     Write-Host "    Version $version" -ForegroundColor Gray
 
@@ -74,12 +83,14 @@ function Install-DriveRecover {
     $setup = Join-Path $env:TEMP "DriveRecover-Setup-$version.exe"
     Invoke-WebRequest -UseBasicParsing -Uri $asset.browser_download_url -OutFile $setup
     if ((Get-Item $setup).Length -ne [int64]$asset.size) { throw 'The download is incomplete. Run the script again.' }
-    if ($asset.digest -and $asset.digest -like 'sha256:*') {
-        $want = $asset.digest.Substring(7).ToLower()
-        $have = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
-        if ($have -ne $want) { Remove-Item $setup -Force; throw 'The download does not match the SHA-256 published on GitHub - not installed.' }
-        Write-Host '    SHA-256 verified' -ForegroundColor Gray
+    if (-not ($asset.digest -and $asset.digest -like 'sha256:*')) {
+        Remove-Item $setup -Force
+        throw 'GitHub did not publish a SHA-256 for this installer, so it cannot be checked - not installed.'
     }
+    $want = $asset.digest.Substring(7).ToLower()
+    $have = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
+    if ($have -ne $want) { Remove-Item $setup -Force; throw 'The download does not match the SHA-256 published on GitHub - not installed.' }
+    Write-Host '    SHA-256 verified' -ForegroundColor Gray
     Unblock-File $setup -ErrorAction SilentlyContinue
 
     # ---------------------------------------------------------------- install

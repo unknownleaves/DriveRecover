@@ -74,14 +74,32 @@ def resolve_path(p):
 
 
 def connect_share(root, user, password):
-    """Windows: authenticate to \\\\server\\share for this session (net use, not saved)."""
+    """Windows: authenticate to \\\\server\\share for this session only (not saved). Uses
+    WNetAddConnection2W so the password never appears on a command line (review finding F08)."""
     m = re.match(r"^(\\\\[^\\]+\\[^\\]+)", root)
     if not IS_WINDOWS or not m:
         raise ValueError("Credentials are only needed for Windows network paths like \\\\SERVER\\Share.")
-    r = subprocess.run(["net", "use", m.group(1), password, f"/user:{user}", "/persistent:no"],
-                       capture_output=True, text=True, creationflags=NO_WINDOW, timeout=60)
-    if r.returncode != 0:
-        raise ValueError((r.stderr or r.stdout).strip() or "Couldn't connect.")
+    import ctypes
+    from ctypes import wintypes
+
+    class NETRESOURCEW(ctypes.Structure):
+        _fields_ = [("dwScope", wintypes.DWORD), ("dwType", wintypes.DWORD),
+                    ("dwDisplayType", wintypes.DWORD), ("dwUsage", wintypes.DWORD),
+                    ("lpLocalName", wintypes.LPWSTR), ("lpRemoteName", wintypes.LPWSTR),
+                    ("lpComment", wintypes.LPWSTR), ("lpProvider", wintypes.LPWSTR)]
+    nr = NETRESOURCEW()
+    nr.dwType = 1                       # RESOURCETYPE_DISK
+    nr.lpRemoteName = m.group(1)
+    mpr = ctypes.WinDLL("mpr")
+    mpr.WNetAddConnection2W.argtypes = [ctypes.POINTER(NETRESOURCEW), wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD]
+    rc = mpr.WNetAddConnection2W(ctypes.byref(nr), password, user or None, 4)   # CONNECT_TEMPORARY
+    if rc != 0:
+        msgs = {5: "Access denied - check the user name and password.",
+                86: "The password is incorrect.", 1326: "The user name or password is incorrect.",
+                53: "The server can't be found on the network.", 67: "That share name doesn't exist.",
+                1219: "Windows is already connected to this server with a different user. Disconnect "
+                      "it (net use * /delete) or use the same account."}
+        raise ValueError(msgs.get(rc, f"Couldn't connect (Windows error {rc}): {ctypes.FormatError(rc).strip()}"))
 
 
 _job = None
@@ -391,11 +409,48 @@ def _probe(path):
     audio = int(abr.group(1)) * 1000 if abr else (128000 if a else 0)
     vbits = int(vbr.group(1)) * 1000 if vbr else max(1, total - audio)
     rot = re.search(r"rotate\s*:\s*(-?\d+)|displaymatrix: rotation of (-?[\d.]+)", t)
-    return {"duration": dur, "bitrate": total, "vbitrate": vbits, "abitrate": audio, "vcodec": v.group(1),
+    streams = [(k, c, rest) for k, c, rest in
+               re.findall(r"Stream #0:\d+[^:\n]*: (Video|Audio|Subtitle|Data|Attachment): (\w+)([^\n]*)", t)]
+    return {"streams": streams,"duration": dur, "bitrate": total, "vbitrate": vbits, "abitrate": audio, "vcodec": v.group(1),
             "width": w, "height": h, "short": min(w, h) if w and h else h,
             "hdr": any(x in vline for x in ("smpte2084", "arib-std-b67")),
             "color": {"space": col.group(1), "primaries": col.group(2), "trc": col.group(3)} if col else None,
             "acodec": a.group(1) if a else None}
+
+
+# timed-metadata tracks phones and cameras add that hold no picture or sound (iPhone "mebx",
+# QuickTime timecode "tmcd"); they're the only streams dropped on purpose, and the log says so
+DROPPABLE_DATA = ("mebx", "tmcd")
+
+
+def _stream_plan(info, fmt):
+    """Map options that carry every stream DriveRecover can keep, or (None, reason) to keep the
+    original untouched (review finding C01: never silently drop subtitles, tracks or telemetry)."""
+    streams = info.get("streams") or []
+    videos = [x for x in streams if x[0] == "Video"]
+    if len(videos) > 1:
+        what = "cover art" if any("attached pic" in x[2] for x in videos) else "more than one video track"
+        return None, f"has {what} that re-encoding would drop - original kept", []
+    maps = ["-map", "0:v:0", "-map", "0:a?"]
+    dropped = []
+    subs = [x for x in streams if x[0] == "Subtitle"]
+    if subs:
+        ok_sub = {"matroska": None, "mp4": {"mov_text"}, "mov": {"mov_text"}}[fmt]
+        if ok_sub is not None and any(x[1] not in ok_sub for x in subs):
+            return None, "has subtitles this container can't carry after re-encoding - original kept", []
+        maps += ["-map", "0:s?", "-c:s", "copy"]
+    if any(x[0] == "Attachment" for x in streams):
+        if fmt != "matroska":
+            return None, "has attachments - original kept", []
+        maps += ["-map", "0:t?", "-c:t", "copy"]
+    for x in streams:
+        if x[0] == "Data":
+            tag = re.search(r"\((\w{4})", x[2])
+            tag = tag.group(1) if tag else x[1]
+            if tag not in DROPPABLE_DATA:
+                return None, f"has a data track ({tag}, e.g. GPS/telemetry) that can't be carried over - original kept", []
+            dropped.append(tag)
+    return maps, None, dropped
 
 
 def _venc(info, codec, preset, max_short, engine="software"):
@@ -457,15 +512,52 @@ def _target_bitrate(short_side, preset, codec):
     return base * PRESET_SCALE[preset] * (0.6 if codec == "h265" else 1.0)
 
 
+# APP segments Pillow writes itself from the arguments below; every other one is copied as-is
+def _pillow_writes(name, payload):
+    return ((name == "APP0" and payload.startswith(b"JFIF")) or
+            (name == "APP1" and (payload.startswith(b"Exif") or payload.startswith(b"http://ns.adobe.com/xap/1.0/"))) or
+            (name == "APP2" and payload.startswith(b"ICC_PROFILE")) or name == "APP14")
+
+
+class _Bytes:
+    def __init__(self, b):
+        self.b, self.size = b, len(b)
+
+    def read_at(self, off, n):
+        return self.b[off:off + n]
+
+
+def _splice_segments(jpeg, segments):
+    """Insert raw APPn/COM segments after the header segments of a JPEG Pillow wrote."""
+    if not segments:
+        return jpeg
+    i = 2
+    while i + 4 <= len(jpeg) and jpeg[i] == 0xFF and (0xE0 <= jpeg[i + 1] <= 0xEF or jpeg[i + 1] == 0xFE):
+        i += 2 + ((jpeg[i + 2] << 8) | jpeg[i + 3])
+    raw = b"".join(b"\xFF" + bytes([0xFE if n == "COM" else 0xE0 + int(n[3:])]) + (len(d) + 2).to_bytes(2, "big") + d
+                   for n, d in segments)
+    return jpeg[:i] + raw + jpeg[i:]
+
+
 def _encode_photo(data, preset):
+    """Re-encode a JPEG keeping its metadata: EXIF, ICC, XMP (incl. extended), IPTC and every
+    other APP segment, plus comments - copied verbatim (review finding C02). Returns (bytes, None) or (None, why)."""
     from PIL import Image
+    from . import core
     p = PHOTO_PRESETS[preset]
     im = Image.open(io.BytesIO(data))
     im.load()
     if im.format != "JPEG":
         return None, "not a JPEG"
+    end = core.p_jpeg(_Bytes(data), 0, len(data))
+    if not end:
+        return None, "couldn't read the JPEG structure"
+    if data[end:].strip(b"\0\xff"):
+        return None, "has extra data after the image (e.g. a motion photo's video) - kept"
     exif = im.info.get("exif")
     icc = im.info.get("icc_profile")
+    xmp = im.info.get("xmp")
+    keep = [(n, d) for n, d in getattr(im, "applist", []) if not _pillow_writes(n, d)]
     resized = False
     if p["max_side"] and max(im.size) > p["max_side"]:
         r = p["max_side"] / max(im.size)
@@ -473,11 +565,14 @@ def _encode_photo(data, preset):
         resized = True
     if im.mode not in ("RGB", "L", "CMYK"):
         im = im.convert("RGB")
-    kw = {"quality": p["quality"], "optimize": True, "progressive": True}
+    # comment=b"": Pillow would otherwise re-add the first comment; all COM segments are spliced back verbatim
+    kw = {"quality": p["quality"], "optimize": True, "progressive": True, "comment": b""}
     if exif:
         kw["exif"] = exif
     if icc:
         kw["icc_profile"] = icc
+    if xmp:
+        kw["xmp"] = xmp
     kw["subsampling"] = "keep" if not resized and preset == "high" else 2
     out = io.BytesIO()
     try:
@@ -486,11 +581,17 @@ def _encode_photo(data, preset):
         kw["subsampling"] = 2
         out = io.BytesIO()
         im.save(out, "JPEG", **kw)
-    new = out.getvalue()
+    new = _splice_segments(out.getvalue(), keep)
     chk = Image.open(io.BytesIO(new))
     chk.load()
     if chk.size != im.size:
         return None, "verification failed"
+    for k, v in (("exif", exif), ("icc_profile", icc), ("xmp", xmp)):
+        if v and chk.info.get(k) != v:
+            return None, f"couldn't keep the photo's {k.upper().replace('_PROFILE', '')} metadata - kept"
+    got = [(n, d) for n, d in chk.applist if not _pillow_writes(n, d)]
+    if got != keep:
+        return None, "couldn't keep all of the photo's metadata - kept"
     return new, None
 
 
@@ -768,6 +869,19 @@ def _err(st, path, e):
         st["errors"].append(f"{path}: {e}")
 
 
+def _same_file(a, b):
+    """True if a and b are one file on disk, or if that can't be ruled out."""
+    if os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b)):
+        return True
+    try:
+        sa, sb = os.stat(a), os.stat(b)
+    except OSError:
+        return True
+    if not sa.st_ino and not sb.st_ino:
+        return False          # file system reports no IDs: paths differ, content hash decides
+    return (sa.st_ino, sa.st_dev) == (sb.st_ino, sb.st_dev)
+
+
 def _apply_dupes(meth, st, log, prog, cancel, removed, **kw):
     groups = meth["items"]
     total = sum(len(g["remove"]) for g in groups)
@@ -784,7 +898,12 @@ def _apply_dupes(meth, st, log, prog, cancel, removed, **kw):
             continue
         for p in g["remove"]:
             try:
-                if os.path.getsize(p) == g["size"] and _full_hash(p, cancel) == g["hash"]:
+                if _same_file(p, keep):
+                    # the same file reached by a second path (alias, mapped twice, hard link):
+                    # deleting it would delete the copy being kept (review finding C04)
+                    st["skipped"] += 1
+                    log.row("duplicate kept", p, g["size"], g["size"], f"same file as {keep} (another path to it)")
+                elif os.path.getsize(p) == g["size"] and _full_hash(p, cancel) == g["hash"]:
                     os.remove(p)
                     removed.add(p)
                     st["saved"] += g["size"]
@@ -863,8 +982,15 @@ def _apply_videos(meth, st, log, prog, cancel, removed, video_preset, video_code
                 continue
             acodec = ["-c:a", "copy"] if info["acodec"] in ("aac", "mp3") else ["-c:a", "aac", "-b:a", "192k"]
             fmt = {".mov": "mov", ".mp4": "mp4", ".m4v": "mp4", ".mkv": "matroska"}[ext]
-            cmd = [ff, "-hide_banner", "-nostdin", "-y", "-i", p, "-map", "0:v:0", "-map", "0:a?",
-                   "-map_metadata", "0"] + vcodec + acodec
+            maps, why_keep, dropped = _stream_plan(info, fmt)
+            if maps is None:
+                st["skipped"] += 1
+                log.row("video kept", p, s0.st_size, s0.st_size, why_keep)
+                st["done"] += 1
+                prog({"done": st["done"], "total": len(items), "current": p, "file_pct": 0})
+                continue
+            cmd = [ff, "-hide_banner", "-nostdin", "-y", "-i", p] + maps + [
+                   "-map_metadata", "0", "-map_chapters", "0"] + vcodec + acodec
             if fmt in ("mov", "mp4"):
                 cmd += ["-movflags", "+faststart+use_metadata_tags"]
             cmd += ["-progress", "pipe:1", "-nostats", "-f", fmt, tmp]
@@ -929,6 +1055,12 @@ def _apply_videos(meth, st, log, prog, cancel, removed, video_preset, video_code
             chk = _probe(tmp)
             if not chk or abs(chk["duration"] - info["duration"]) > max(1.0, 0.01 * info["duration"]):
                 raise OSError("the new video's length doesn't match - original kept")
+            def kinds(i, k):
+                return sum(1 for x in i.get("streams") or [] if x[0] == k)
+            for k in ("Audio", "Subtitle", "Attachment"):
+                if kinds(chk, k) != kinds(info, k):
+                    raise OSError(f"the new video has {kinds(chk, k)} {k.lower()} track(s) instead of "
+                                  f"{kinds(info, k)} - original kept")
             if new_size > 0.9 * s0.st_size:
                 st["skipped"] += 1
                 log.row("video kept", p, s0.st_size, s0.st_size, "already efficient")
@@ -937,7 +1069,8 @@ def _apply_videos(meth, st, log, prog, cancel, removed, video_preset, video_code
                 st["saved"] += s0.st_size - new_size
                 st["changed"] += 1
                 log.row("video shrunk", p, s0.st_size, new_size,
-                        f"{video_codec} {video_preset} ({eng_label})" + (f" max {max_short}p" if max_short else ""))
+                        f"{video_codec} {video_preset} ({eng_label})" + (f" max {max_short}p" if max_short else "")
+                        + (f"; timed-metadata track(s) not kept: {', '.join(dropped)}" if dropped else ""))
         except Cancelled:
             raise
         except _Skip:
@@ -1053,16 +1186,22 @@ def _apply_archives(meth, st, log, prog, cancel, removed, **kw):
         tmp = zpath + TMP_SUFFIX
         try:
             entries = []
+            archived = []       # (path, size, mtime) of exactly what went into the zip
             with zipfile.ZipFile(tmp, "w", allowZip64=True) as z:
                 for dp, dn, fn in os.walk(src):
+                    isj = getattr(os.path, "isjunction", lambda x: False)
+                    if any(os.path.islink(os.path.join(dp, x)) or isj(os.path.join(dp, x)) for x in dn + fn):
+                        raise OSError("the folder contains links or junctions - kept as it is")
                     for n in fn:
                         fp = os.path.join(dp, n)
                         if fp in removed:
                             continue
+                        fst = os.stat(fp)
                         arc = os.path.relpath(fp, os.path.dirname(src))
                         ctype = zipfile.ZIP_STORED if os.path.splitext(n)[1].lower() in COMPRESSED_EXT else zipfile.ZIP_DEFLATED
                         z.write(fp, arc, compress_type=ctype, compresslevel=6 if ctype == zipfile.ZIP_DEFLATED else None)
                         entries.append((arc, os.path.getsize(fp)))
+                        archived.append((fp, fst.st_size, fst.st_mtime_ns))
                         if cancel.is_set():
                             raise Cancelled()
             # verify: every entry present, sizes match, CRCs check out
@@ -1078,10 +1217,27 @@ def _apply_archives(meth, st, log, prog, cancel, removed, **kw):
                 log.row("folder kept", src, fo["bytes"], fo["bytes"], "archive wouldn't save space")
             else:
                 os.replace(tmp, zpath)
-                shutil.rmtree(src)
+                # delete only files that are in the zip and unchanged since; anything added or
+                # edited meanwhile stays (review finding C03 - no blanket rmtree)
+                left = []
+                for fp, size, mtime in archived:
+                    try:
+                        cur = os.stat(fp)
+                        if cur.st_size == size and cur.st_mtime_ns == mtime:
+                            os.remove(fp)
+                        else:
+                            left.append(fp)
+                    except OSError:
+                        left.append(fp)
+                for dp, dn, fn in os.walk(src, topdown=False):
+                    try:
+                        os.rmdir(dp)        # only succeeds for folders that are now empty
+                    except OSError:
+                        pass
                 st["saved"] += fo["bytes"] - zsize
                 st["changed"] += 1
-                log.row("folder archived", src, fo["bytes"], zsize, zpath)
+                log.row("folder archived", src, fo["bytes"], zsize,
+                        zpath + (f"; {len(left)} file(s) changed during archiving were left in place" if left else ""))
         except Cancelled:
             try:
                 os.remove(tmp)
