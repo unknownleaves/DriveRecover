@@ -68,9 +68,12 @@ function Install-DriveRecover {
     if (-not $asset) {
         # a release published without its installer: fall back to the newest one that has it
         $latestTag = $rel.tag_name
-        $rel = Invoke-RestMethod -UseBasicParsing -Uri "https://api.github.com/repos/$Repo/releases?per_page=15" -Headers $hdr |
-            Where-Object { -not $_.draft -and -not $_.prerelease -and ($_.assets | Where-Object { $_.name -eq 'DriveRecover-Setup.exe' }) } |
-            Select-Object -First 1
+        # assign first: Windows PowerShell 5.1 sends a JSON array down the pipeline as one object
+        $all = Invoke-RestMethod -UseBasicParsing -Uri "https://api.github.com/repos/$Repo/releases?per_page=15" -Headers $hdr
+        $rel = $null
+        foreach ($r in $all) {
+            if (-not $r.draft -and -not $r.prerelease -and ($r.assets | Where-Object { $_.name -eq 'DriveRecover-Setup.exe' })) { $rel = $r; break }
+        }
         if (-not $rel) { throw "No DriveRecover release has a DriveRecover-Setup.exe to install." }
         $asset = $rel.assets | Where-Object { $_.name -eq 'DriveRecover-Setup.exe' } | Select-Object -First 1
         Write-Host "    $latestTag has no installer attached - using $($rel.tag_name) instead" -ForegroundColor Yellow
