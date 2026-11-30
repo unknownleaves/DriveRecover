@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.10.0
+Safety fixes from an outside code review (details: `chatgpt-recommendations/06-claude-response.md`).
+- **Secure wipe - verification can no longer pass by mistake:** a sector that couldn't be read used to be treated as zeros, so a final zero pass could "verify" sectors that were never read back. Unreadable or short reads now count as failures, and write-flush errors stop the wipe instead of being ignored.
+- **Secure wipe - honest results:** a wipe run with verification off now says **Overwrite finished, but not verified** (in the app and the report) instead of "verified". On SSDs the report notes that spare blocks can't be reached by any software.
+- **Command line:** `wipe`, `carve` and `image` follow the same rules as the app (system drive refused, unknown devices refused, same confirmation text, drive taken offline first).
+- **Recover:** files with unreadable sectors or cut short are saved as `*_incomplete` and listed as Partial; nothing already in the folder is ever overwritten, and a second run in the same minute gets its own folder.
+- **Create image:** written to a temporary file and renamed only when complete, so a stopped copy never replaces an existing image. Unreadable sectors are counted.
+- **Destination checks:** if DriveRecover can't tell whether a folder is on the source drive, it refuses instead of assuming it's safe. Subst drives and junctions are resolved.
+- **Condense - videos:** subtitles, chapters and (MKV) attachments are kept. Videos with cover art, several video tracks or telemetry/GPS tracks are left untouched with the reason in the log. Phone timing-metadata tracks are the only ones dropped, and the log says so. Each new video is checked for the same number of audio and subtitle tracks before it replaces the original.
+- **Condense - photos:** XMP (including extended), IPTC, comments and every other metadata block are now kept. Motion photos (a video stored after the picture) are left untouched.
+- **Condense - archives:** only files that went into the zip, unchanged, are deleted. A file saved into the folder while it was being zipped stays. Folders containing links or junctions are skipped.
+- **Condense - duplicates:** never deletes a "duplicate" that is really the same file reached by another path.
+- **Network share sign-in:** the password is passed to Windows directly, never on a command line.
+- **Updates:** an installer without a published SHA-256 is refused (in the app and in `install.ps1`). `install.ps1` falls back to the newest release that has an installer. Releases now check that the installer is really attached (1.9.0 was published without it).
+- Two tasks started at the same moment can no longer both run.
+- Build tools are pinned (`requirements-build.txt`); new safety tests run on Windows, Linux and macOS before any release.
+
 ## 1.9.0
 - **Condense - Space usage:** see which folders take the most space (each total includes all its subfolders), drill into any folder, and see the largest files. **Condense** on a folder points Condense at it; **Open** shows it in File Explorer. Quick: it only lists files. A full Scan shows it too.
 

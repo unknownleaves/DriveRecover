@@ -106,7 +106,7 @@ From a downloaded copy, run `powershell -ExecutionPolicy Bypass -File .\install.
 
 1. Install Python 3.9+ from python.org and tick **Add python.exe to PATH**.
 2. Double-click **`build_windows.bat`**. It creates `dist\DriveRecover.exe` with the app icon.
-3. Run `DriveRecover.exe`. Windows asks for administrator rights, which the app needs to read drives.
+3. Run `DriveRecover.exe`. It opens without an administrator prompt; when a task needs to read or write a drive directly, click **Allow access** and Windows asks once.
 
 To run without building, double-click `run_windows.bat`.
 
