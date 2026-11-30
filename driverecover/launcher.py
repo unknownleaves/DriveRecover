@@ -10,8 +10,8 @@ import tempfile
 import time
 import webbrowser
 
-from . import disks
-from .server import App, serve
+from . import crashreport, disks
+from .server import VERSION, App, serve
 
 
 def _browser_candidates():
@@ -171,6 +171,7 @@ def _main(argv=None):
     ap.add_argument("--elevated-restart", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--page", default="", help=argparse.SUPPRESS)
     ap.add_argument("--select", default="", help=argparse.SUPPRESS)
+    ap.add_argument("--after-pid", type=int, default=0, help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     _setup_logging()
     _setup_crash_logging()
@@ -180,11 +181,19 @@ def _main(argv=None):
     selftest = os.environ.get("DRIVERECOVER_SELFTEST", "")
     # A normal app: open without asking for administrator rights. The window asks only when a
     # feature that reads drives directly is used (then DriveRecover reopens with permission).
-    if not args.elevated_restart and _already_running():
+    if args.elevated_restart:
+        _wait_for_exit(args.after_pid)   # the window being replaced closes first
+        _already_running()                # hold the single-instance mutex for this window too
+    elif _already_running():
         log("DriveRecover is already open - brought its window to the front")
         return 0
 
+    problems = crashreport.begin(_data_dir(), VERSION, disks.is_admin(), sys.argv[1:])
+    if problems:
+        log(f"earlier problems to offer for reporting: {[p['title'] for p in problems]}")
     app = App(demo=args.demo)
+    app.problems = problems
+    app.log_path = LOG_PATH
     app.initial = {"page": args.page, "select": args.select} if args.page else None
     if not selftest or os.environ.get("DRIVERECOVER_UPDATE_FEED"):
         app.updater.start_background()
@@ -227,13 +236,19 @@ def _main(argv=None):
             try:
                 log(f"opening native window (pywebview {getattr(webview, '__version__', '?')}, "
                     f"python {sys.version.split()[0]}, {_webview2_version()})")
+                # WebView2 can't share one data folder between an admin and a non-admin process
+                # (the window then fails to open), so each access level gets its own folder.
+                storage = os.path.join(_data_dir(), "WebView2-admin" if disks.is_admin() else "WebView2")
                 # Windows (WinForms) needs a real .ico file - a PNG crashes System.Drawing.Icon
                 icon = os.path.join(os.path.dirname(__file__), "ui",
                                     "icon.ico" if disks.SYSTEM == "windows" else "icon.png")
                 window = webview.create_window("DriveRecover", url, width=1280, height=840,
                                                min_size=(900, 600), background_color="#0E1116")
 
+                user_closed = []
+
                 def on_closing():
+                    user_closed.append(1)
                     if app.busy():
                         try:
                             return window.create_confirmation_dialog(
@@ -261,9 +276,11 @@ def _main(argv=None):
                 app.on_focus = focus
 
                 def quit_app():
+                    user_closed.append(1)     # closing on purpose (e.g. reopening with permission)
                     try:
                         window.destroy()
                     except Exception:
+                        crashreport.end(_data_dir())
                         os._exit(0)
                 app.on_quit = quit_app
 
@@ -291,13 +308,14 @@ def _main(argv=None):
                         try:
                             window.destroy()
                         except Exception:
+                            crashreport.end(_data_dir())
                             os._exit(0 if app.pinged else 3)
                     threading.Thread(target=watch, daemon=True).start()
                 kw = {"gui": "edgechromium"} if disks.SYSTEM == "windows" else {}
                 log("starting window loop")
                 try:
                     webview.start(icon=icon if os.path.exists(icon) else None, debug=False, private_mode=False,
-                                  storage_path=os.path.join(_data_dir(), "WebView2"), **kw)
+                                  storage_path=storage, **kw)
                 except TypeError:  # older pywebview without these arguments
                     webview.start(debug=False, **kw)
                 log("window loop ended")
@@ -307,6 +325,8 @@ def _main(argv=None):
                         if not app.busy():
                             break
                         time.sleep(1)
+                if not app.pinged and not selftest and not user_closed:
+                    _window_failed(args.elevated_restart)
                 if app.pinged or native_required:
                     log("native window closed" if app.pinged else "native window closed without loading the app")
                     httpd.shutdown()
@@ -322,7 +342,10 @@ def _main(argv=None):
                         hint = ("\n\nInstall the Microsoft Edge WebView2 Runtime (it's part of Windows 11; "
                                 "on Windows 10 get it from https://go.microsoft.com/fwlink/p/?LinkId=2124703), "
                                 "then start DriveRecover again.")
-                    _error_box(f"DriveRecover couldn't open its window:\n\n{msg}{hint}\n\nDetails: {LOG_PATH}")
+                    crashreport.record_problem(_data_dir(), "DriveRecover couldn't open its window", msg)
+                    _error_box(f"DriveRecover couldn't open its window:\n\n{msg}{hint}\n\n"
+                               "Open DriveRecover again and it will offer to send these details so it can be fixed."
+                               f"\n\nDetails: {LOG_PATH}")
                     httpd.shutdown()
                     return 1
 
@@ -348,6 +371,26 @@ def _main(argv=None):
     return 0
 
 
+def _wait_for_exit(pid, timeout=20):
+    if not pid:
+        return
+    t0 = time.time()
+    while time.time() - t0 < timeout and crashreport.pid_alive(pid):
+        time.sleep(0.25)
+    log(f"previous window (pid {pid}) {'closed' if not crashreport.pid_alive(pid) else 'still open'} "
+        f"after {time.time() - t0:.1f} s")
+
+
+def _window_failed(elevated):
+    """The window closed without ever loading the app and the user didn't close it."""
+    title = ("DriveRecover's window didn't open after Allow access" if elevated
+             else "DriveRecover's window didn't open")
+    log("PROBLEM: " + title)
+    crashreport.record_problem(_data_dir(), title, "the window closed before the app loaded")
+    _error_box(f"{title}.\n\nOpen DriveRecover again from the Start menu. It will offer to send the details "
+               f"(a log with personal details removed) so this can be fixed.\n\nLog: {LOG_PATH}")
+
+
 def main(argv=None):
     try:
         return _main(argv)
@@ -356,8 +399,18 @@ def main(argv=None):
     except BaseException as e:
         import traceback
         log("FATAL: " + "".join(traceback.format_exception(type(e), e, e.__traceback__)))
-        _error_box(f"DriveRecover couldn't start:\n\n{e}\n\nDetails were saved to:\n{LOG_PATH}")
+        try:
+            crashreport.record_problem(_data_dir(), "DriveRecover couldn't start", str(e))
+        except Exception:
+            pass
+        _error_box(f"DriveRecover couldn't start:\n\n{e}\n\nOpen it again to send the details so it can "
+                   f"be fixed.\n\nDetails were saved to:\n{LOG_PATH}")
         return 1
+    finally:
+        try:
+            crashreport.end(_data_dir())
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":

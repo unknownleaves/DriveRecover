@@ -61,7 +61,7 @@ jobs:
 
       - name: "Test: safety regressions (review findings; temp files only, no drives touched)"
         run: |
-          python -m unittest tests/test_safety.py -v
+          python -m unittest tests/test_safety.py tests/test_crashreport.py -v
           if ($LASTEXITCODE -ne 0) { throw "safety tests failed" }
 
       - name: "Test: Condense over a real Windows network share (SMB)"
@@ -171,11 +171,21 @@ jobs:
           if (-not $r.ok) { throw "relaunch with permission failed" }
           $ok = $false
           for ($i = 0; $i -lt 60; $i++) { Start-Sleep 1; if (Select-String -Path $log -Pattern "--elevated-restart', '--page', 'wipe', '--select', 'disk0'" -SimpleMatch -Quiet) { $ok = $true; break } }
-          Start-Sleep 4
+          # the reopened window must actually load the app (it used to close silently)
+          $loaded = $false
+          for ($i = 0; $i -lt 60; $i++) {
+            Start-Sleep 1
+            $t = Get-Content $log -Raw
+            $after = $t.Substring([Math]::Max(0, $t.IndexOf("--elevated-restart")))
+            if ($after -match "window loaded the app") { $loaded = $true; break }
+          }
+          Start-Sleep 2
           Get-Content $log
           $firstAlive = Get-Process -Id $first -ErrorAction SilentlyContinue
           Get-Process DriveRecover -ErrorAction SilentlyContinue | Stop-Process -Force
           if (-not $ok) { throw "DriveRecover did not reopen on the same page" }
+          if (-not $loaded) { throw "the reopened window never loaded the app" }
+          if (Select-String -Path $log -Pattern "PROBLEM:" -Quiet) { throw "a window problem was recorded" }
           if ($firstAlive) { throw "the first window did not close" }
           "ALLOW ACCESS TEST PASSED"
 
@@ -235,7 +245,7 @@ jobs:
       - name: Install test dependencies
         run: python -m pip install --disable-pip-version-check pillow==13.0.0 imageio-ffmpeg==0.8.2
       - name: "Test: safety regressions (temp files only, no drives touched)"
-        run: python -m unittest tests/test_safety.py -v
+        run: python -m unittest tests/test_safety.py tests/test_crashreport.py -v
       - name: "Test: Condense end to end"
         run: python tests/test_condense.py "$RUNNER_TEMP/condense-fixture"
       - name: "Test: CLI refuses unknown and system targets"

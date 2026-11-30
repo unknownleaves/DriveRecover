@@ -409,7 +409,7 @@ function updateCard(){
   return h;
 }
 function pageSettings(){
-  return `<div><h1>Settings</h1></div>${updateCard()}
+  return `<div><h1>Settings</h1></div>${updateCard()}${problemCard()}
     <section class="card" aria-label="About" style="display:flex;flex-direction:column;gap:8px"><h2>About</h2>
       <table style="font-size:13px"><tbody>
         <tr><td class="muted" style="width:40%">Reports and logs</td><td class="mono" style="font-size:12px">${esc(S.reports || "")}</td></tr>
@@ -709,7 +709,44 @@ function sideNotes(d){
 }
 
 // ------------------------------------------------------------------ main
+// ------------------------------------------------------- problem reports
+function problemBanner(){
+  const ps = S.problems || [];
+  if (!ps.length || S.problemHidden || S.page === "settings") return "";
+  const p = ps[0];
+  const when = p.when ? new Date(p.when * 1000).toLocaleString() : "";
+  return `<div class="note warn" id="pbanner" role="alert" style="margin-bottom:4px">${icon("warn", "#FCD34D", 22)}<div style="display:flex;flex-direction:column;gap:10px">
+    <div><strong>${esc(p.title)}${when ? ` (${esc(when)})` : ""}.</strong> <span style="color:#B6C2CF">Send the details so it can be fixed. Personal details (your name, computer name, folders) are removed, and you see everything before it's sent.</span></div>
+    <div class="row"><button class="btn primary" data-prob="github">Report on GitHub</button><button class="btn" data-prob="save">Save report file</button><button class="btn" data-prob="view">Review first</button><button class="btn" data-prob="dismiss">Dismiss</button></div></div></div>`;
+}
+function problemCard(){
+  return `<section class="card" aria-label="Report a problem" style="display:flex;flex-direction:column;gap:10px"><h2>Report a problem</h2>
+    <p class="muted" style="margin:0;font-size:13px;line-height:1.6">Sends DriveRecover's recent log so a crash or bug can be fixed. <strong style="color:#E6EDF3">Report on GitHub</strong> opens a prefilled issue in your browser; nothing is sent until you click Create there. <strong style="color:#E6EDF3">Save report file</strong> saves it to your reports folder, ready to attach to a chat. Your user name, computer name and home folder are removed.</p>
+    ${(S.problems || []).length ? `<div class="note warn" style="padding:10px 12px">${icon("warn", "#FCD34D", 18)}<div>${S.problems.map(p => esc(p.title) + (p.when ? " — " + esc(new Date(p.when * 1000).toLocaleString()) : "")).join("<br>")}</div></div>` : ""}
+    <label style="display:flex;flex-direction:column;gap:6px;font-size:13px">What were you doing? (optional)
+      <textarea id="pnote" oninput="S.pnote=this.value" rows="3" style="background:var(--bg);color:var(--text);border:1px solid var(--line, #2A313B);border-radius:8px;padding:8px;font:13px var(--sans)" placeholder="e.g. On Clean free space I clicked Allow access, chose Yes, and the app closed.">${esc(S.pnote || "")}</textarea></label>
+    <div class="row"><button class="btn primary" data-prob="github">Report on GitHub</button><button class="btn" data-prob="save">Save report file</button><button class="btn" data-prob="view">${S.preport ? "Refresh preview" : "Preview the report"}</button>${(S.problems || []).length ? `<button class="btn" data-prob="dismiss">Dismiss notice</button>` : ""}</div>
+    ${S.preport ? `<pre class="mono" style="max-height:320px;overflow:auto;font-size:11.5px;white-space:pre-wrap;background:var(--bg);padding:10px;border-radius:8px;margin:0">${esc(S.preport)}</pre>` : ""}</section>`;
+}
+function bindProblems(){
+  document.querySelectorAll("[data-prob]").forEach(b => b.onclick = () => act(async () => {
+    const note = (document.getElementById("pnote") || {}).value ?? S.pnote ?? "";
+    S.pnote = note;
+    const k = b.dataset.prob;
+    if (k === "github"){ const r = await api("/api/problem/github", {note}); toast(r.copied ? "Opened GitHub in your browser. The full report is on your clipboard — paste it into the issue (Ctrl+V), then click Create." : "Opened GitHub in your browser — check the text, then click Create."); }
+    else if (k === "save"){ const r = await api("/api/problem/save", {note}); toast("Saved " + r.path.split(/[\\/]/).pop() + " — attach it to the chat."); }
+    else if (k === "view"){ S.page = "settings"; S.preport = (await api("/api/problem", {note})).report; render(); }
+    else if (k === "dismiss"){ await api("/api/problem/dismiss", {}); S.problems = []; render(); }
+  }));
+}
+
 function render(){
+  renderPage();
+  const b = problemBanner();
+  if (b){ const host = $("#main").querySelector(".wrap") || $("#main"); host.insertAdjacentHTML("afterbegin", b); }
+  bindProblems();
+}
+function renderPage(){
   renderChrome();
   const d = cur();
   const m = $("#main");
@@ -887,6 +924,7 @@ async function poll(){
 
 function apply(st){
   S.update = st.update; S.reports = st.reports; S.netf = null; S.netfLoading = false;
+  if (st.problems) S.problems = st.problems;
   if (st.initial){ if (st.initial.page) S.page = st.initial.page; if (st.initial.select) S.sel = st.initial.select; }
   S.sources = st.sources; S.admin = st.admin; S.system = st.system; S.demo = st.demo; S.diskError = st.disk_error;
   if (!S.sel || !cur()){ const first = S.sources.find(d => !d.system) || S.sources[0]; S.sel = first ? first.id : null; }

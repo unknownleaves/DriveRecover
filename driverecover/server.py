@@ -16,9 +16,9 @@ from importlib import resources
 
 import time as _time
 
-from . import policy, condense, core, disks, drivecheck, evidence, freespace, report, updater as _updater
+from . import crashreport, policy, condense, core, disks, drivecheck, evidence, freespace, report, updater as _updater
 
-VERSION = "1.10.0"
+VERSION = "1.10.1"
 
 
 def _ui_dir():
@@ -69,6 +69,7 @@ class App:
         self.initial = None   # page/drive to reopen on after "Allow access"
         self.updater = _updater.Updater(VERSION)
         self.pinged = False
+        self.problems = []    # earlier runs that crashed or failed to open (crashreport)
         self._disks = []
         self.disk_error = None
         self._admit = threading.Lock()
@@ -270,6 +271,25 @@ def _same_volume(path, vol):
     return p == m
 
 
+def disks_data_dir():
+    base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".local", "share")
+    d = os.path.join(base, "DriveRecover")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def problem_report(app, note=""):
+    import tempfile
+    extra = {"Administrator access": disks.is_admin(), "Demo mode": app.demo}
+    try:
+        import webview
+        extra["pywebview"] = getattr(webview, "__version__", "?")
+    except Exception:
+        pass
+    log_path = getattr(app, "log_path", None) or os.path.join(tempfile.gettempdir(), "DriveRecover.log")
+    return crashreport.build(VERSION, log_path, app.problems, extra, note)
+
+
 def default_report_dir():
     home = os.path.expanduser("~")
     cands = [os.path.join(os.environ[k], "Documents") for k in ("OneDrive", "OneDriveConsumer") if os.environ.get(k)]
@@ -469,6 +489,7 @@ def do_update(app):
             if app.on_quit:
                 app.on_quit()
             else:
+                crashreport.end(disks_data_dir())
                 os._exit(0)
         threading.Thread(target=quit_soon, daemon=True).start()
         return {"installing": u.info["latest"]}
@@ -530,7 +551,9 @@ def make_handler(app, port_ref):
                     "demo": app.demo, "sources": app.all_sources(), "disk_error": app.disk_error,
                     "job": app.job.snapshot(10 ** 9) if app.job else None,
                     "home": os.path.expanduser("~"), "update": app.updater.state(), "initial": self._initial(),
-                    "reports": default_report_dir()}
+                    "reports": default_report_dir(),
+                    "problems": [{"when": x.get("when"), "title": x.get("title"), "detail": x.get("detail", "")}
+                                 for x in app.problems]}
 
         def _initial(self):
             i, app.initial = app.initial, None
@@ -544,6 +567,9 @@ def make_handler(app, port_ref):
                 body = json.loads(self.rfile.read(n) or b"{}")
                 path = self.path.split("?")[0]
                 if path == "/api/ping":
+                    if not app.pinged:
+                        print(time.strftime("%Y-%m-%d %H:%M:%S ") + "window loaded the app "
+                              f"(admin={disks.is_admin()})", flush=True)
                     app.last_ping, app.pinged = time.time(), True
                     return self._send(200, {"ok": True})
                 if path == "/api/refresh":
@@ -564,7 +590,7 @@ def make_handler(app, port_ref):
                 if path == "/api/elevate":
                     if app.busy():
                         raise ValueError("Finish or cancel the current task first.")
-                    args = ["--elevated-restart"]
+                    args = ["--elevated-restart", "--after-pid", str(os.getpid())]
                     if body.get("page"):
                         args += ["--page", str(body["page"])]
                     if body.get("select"):
@@ -578,9 +604,31 @@ def make_handler(app, port_ref):
                             if app.on_quit:
                                 app.on_quit()
                             else:
+                                crashreport.end(disks_data_dir())
                                 os._exit(0)
                         threading.Thread(target=bye, daemon=True).start()
                     return self._send(200, {"ok": ok})
+                if path == "/api/problem":
+                    return self._send(200, {"report": problem_report(app, body.get("note", "")),
+                                            "problems": app.problems})
+                if path == "/api/problem/github":
+                    import webbrowser
+                    rep_text = problem_report(app, body.get("note", ""))
+                    copied = crashreport.copy_to_clipboard(rep_text)
+                    webbrowser.open(crashreport.issue_url(rep_text, app.problems, clipboard=copied))
+                    return self._send(200, {"ok": True, "copied": copied})
+                if path == "/api/problem/save":
+                    folder = default_report_dir()
+                    os.makedirs(folder, exist_ok=True)
+                    out = os.path.join(folder, "DriveRecover problem report - " + time.strftime("%Y-%m-%d %H.%M.%S") + ".txt")
+                    with open(out, "w", encoding="utf-8") as f:
+                        f.write(problem_report(app, body.get("note", "")))
+                    disks.open_folder(folder)
+                    return self._send(200, {"path": out})
+                if path == "/api/problem/dismiss":
+                    crashreport.dismiss(disks_data_dir())
+                    app.problems = []
+                    return self._send(200, {"ok": True})
                 if path == "/api/update/check":
                     return self._send(200, app.updater.check())
                 if path == "/api/update/install":

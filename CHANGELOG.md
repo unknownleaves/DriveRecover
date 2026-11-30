@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.10.1
+- **Allow access no longer closes the app:** after you chose Yes, the reopened window could fail to start and DriveRecover closed without a message. It was sharing its window data with the non-administrator window, which Windows' web component doesn't allow. Each access level now has its own, and the new window waits for the old one to close first.
+- **Report a problem:** if DriveRecover closed unexpectedly or its window couldn't open, it says so the next time it opens and offers **Report on GitHub** (a prefilled issue opens in your browser, with the full report on your clipboard to paste; nothing is sent until you click Create) or **Save report file** (to attach to a chat). Your user name, computer name, home folder and session codes are removed. Also available any time in **Settings > Report a problem**, with a preview.
+- If the window can't open, DriveRecover now shows a message instead of disappearing.
+
 ## 1.10.0
 Safety fixes from an outside code review (details: `chatgpt-recommendations/06-claude-response.md`).
 - **Secure wipe - verification can no longer pass by mistake:** a sector that couldn't be read used to be treated as zeros, so a final zero pass could "verify" sectors that were never read back. Unreadable or short reads now count as failures, and write-flush errors stop the wipe instead of being ignored.
